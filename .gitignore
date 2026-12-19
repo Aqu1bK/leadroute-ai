@@ -1,0 +1,47 @@
+# LeadRoute AI — ignored files.
+# Python and Node sections are trimmed from https://github.com/github/gitignore
+# (Python.gitignore, Node.gitignore). Build-dir patterns that would clash with
+# this repository's layout (for example the upstream `lib/` rule versus
+# apps/web/lib/) are intentionally left out.
+
+# ---- Secrets and local environment ----
+.env
+.env.*
+!.env.example
+
+# ---- Python ----
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# ---- Node.js / Next.js / Turborepo ----
+node_modules/
+*.tsbuildinfo
+.next/
+out/
+coverage/
+.turbo/
+*.tgz
+
+# ---- Logs ----
+*.log
+logs/
+
+# ---- Operating systems and editors ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

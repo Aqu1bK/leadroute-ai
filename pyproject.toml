@@ -1,0 +1,35 @@
+# LeadRoute AI — Python workspace root.
+#
+# This file owns the uv workspace and the shared tool configuration.
+# Application and eval-suite dependencies live in their own files:
+#   apps/api/pyproject.toml             (Phase 2)
+#   packages/eval-suite/pyproject.toml  (Phase 10)
+
+[project]
+name = "leadroute-ai"
+version = "0.0.0"
+description = "Inbound lead enrichment, AI intent scoring and rule-based CRM routing"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+# Globs on purpose: every matched directory must contain a pyproject.toml, and
+# members arrive one build phase at a time.
+members = ["apps/*", "packages/*"]
+
+[tool.ruff]
+# target-version is inferred from requires-python.
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # Pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true

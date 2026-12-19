@@ -1,0 +1,22 @@
+{
+  "name": "leadroute-ai",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Inbound lead enrichment, AI intent scoring and rule-based CRM routing.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=12"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "format": "turbo run format",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test"
+  },
+  "devDependencies": {
+    "turbo": "2.11.17"
+  }
+}
