@@ -80,6 +80,12 @@ def _create_roles() -> None:
     ).scalar()
     if owner_exists is None:
         op.execute("CREATE ROLE leadroute_owner NOLOGIN")
+    # On hosts where the administrative role is not a superuser (Supabase), creating a
+    # role confers ADMIN OPTION but not membership — and the later ALTER TABLE ...
+    # OWNER TO needs SET ROLE, which needs membership. Grant it explicitly; a
+    # superuser absorbs the statement trivially. Downgrade revokes it before the
+    # DROP ROLE.
+    op.execute("GRANT leadroute_owner TO CURRENT_USER")
     app_exists = bind.execute(
         sa.text("SELECT 1 FROM pg_roles WHERE rolname = 'leadroute_app'")
     ).scalar()
@@ -520,4 +526,7 @@ def downgrade() -> None:
     for table in DROP_ORDER:
         op.drop_table(table)
     op.execute("DROP ROLE IF EXISTS leadroute_app")
+    # The upgrade granted this membership so the ownership transfer could SET ROLE;
+    # a role with members cannot be dropped, so revoke first.
+    op.execute("REVOKE leadroute_owner FROM CURRENT_USER")
     op.execute("DROP ROLE IF EXISTS leadroute_owner")
