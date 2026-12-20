@@ -63,8 +63,12 @@ jobs:
         run: uv sync --locked
 
       - name: Lint
+        # `scripts/` is linted from the same lockfile environment so the demo seed cannot
+        # escape the gate (decision A26, 2026-12-21). Its mypy check is deferred.
         working-directory: apps/api
-        run: uv run --locked ruff check .
+        run: |
+          uv run --locked ruff check .
+          uv run --locked ruff check ../../scripts
 
       - name: Check formatting
         working-directory: apps/api
