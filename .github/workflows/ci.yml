@@ -1,0 +1,79 @@
+# Continuous integration for the API.
+#
+# Runs the same four checks as the Makefile, from the lockfile and nothing else, on every pull
+# request and on every push to `development`. Fails the build if any `.env` file is committed.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - development
+
+# The job only reads the repository, so the automatic token gets nothing more.
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    # The platform default is 360 minutes; this job needs about two.
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16
+        # A throwaway password: this database exists only inside the job.
+        env:
+          POSTGRES_PASSWORD: postgres
+        # The runner waits for a container's health check before it starts the job's steps, and
+        # treats a container without one as ready at once. The image starts a temporary server
+        # that listens only on the Unix socket while it initialises, so the check uses TCP.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out the repository
+        # Actions are pinned to a full commit SHA; the comment names the release it belongs to.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Refuse committed .env files
+        # `.env.example` is the contract and the only exception. This step runs at the
+        # repository root: from a subdirectory, `git ls-files` would list only that subdirectory.
+        run: |
+          tracked="$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v -x '.env.example' || true)"
+          if [ -n "$tracked" ]; then
+            echo "::error::A .env file is committed. Only .env.example may be tracked: $tracked"
+            exit 1
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+
+      - name: Install dependencies exactly as locked
+        # `--locked` fails the build if uv.lock does not match the manifests.
+        # The interpreter comes from `.python-version` at the repository root.
+        run: uv sync --locked
+
+      - name: Lint
+        working-directory: apps/api
+        run: uv run --locked ruff check .
+
+      - name: Check formatting
+        working-directory: apps/api
+        run: uv run --locked ruff format --check .
+
+      - name: Type-check
+        working-directory: apps/api
+        run: uv run --locked mypy app
+
+      - name: Test
+        working-directory: apps/api
+        run: uv run --locked pytest
