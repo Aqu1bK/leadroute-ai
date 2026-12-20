@@ -1,7 +1,8 @@
 # Contributing to LeadRoute AI
 
-LeadRoute AI is in its foundation phase (documentation and repository scaffolding), so the most
-useful contributions right now are documentation fixes, decision feedback and tooling.
+LeadRoute AI has an API skeleton under `apps/api` and a CI workflow; the database, authentication
+and web app arrive in later phases. The most useful contributions right now are documentation
+fixes, decision feedback and tooling.
 
 ## Ways to contribute
 
@@ -14,30 +15,33 @@ useful contributions right now are documentation fixes, decision feedback and to
 | Tool | Version | Notes |
 |---|---|---|
 | Node.js | 22.12 or newer | LTS lines 22, 24 and 26 are supported upstream as of December 2026. |
-| pnpm | 12.x | `npm install -g pnpm` (pnpm's docs recommend npm on Windows). |
-| Python | 3.12 or newer | 3.12 receives security fixes only; 3.14 is a safer daily driver. |
-| uv | 0.14.x | Manages Python dependencies and the workspace. |
-| GNU make | optional | Each `Makefile` target delegates to a `pnpm` script you can run directly. |
+| pnpm | 12.x | `npm install -g pnpm` (pnpm's docs recommend npm on Windows). The exact version is declared in `package.json`. |
+| Python | 3.12 | Pinned in `.python-version`; uv installs it when it is missing. |
+| uv | 0.14.x | Manages the Python interpreter, the dependencies and the workspace. CI pins 0.14.0. |
+| GNU make | optional | Each `Makefile` target is one command you can run directly. |
 
 Clone the repository (or your fork), then from its root:
 
 ```bash
-pnpm install   # installs Turborepo; Python tooling arrives with the API package
-make help
+pnpm install   # installs Turborepo
+uv sync        # installs Python 3.12 and the API's dependencies from the lockfile
+make help      # lists the targets
 ```
 
 ## Branching and commits
 
 - `development` is the working branch: branch from it and merge back into it.
-- `main` receives changes only through pull requests, once CI checks are in place.
+- `main` receives changes only through pull requests that pass the CI check.
 - Commit messages follow [Conventional Commits](COMMIT_CONVENTION.md).
 
 ## Pull requests
 
 The [pull request template](PULL_REQUEST_TEMPLATE.md) lists the checks. Two matter most:
 
-- Run every check that exists for the area you touched (`make help`).
-- Never commit secrets. `.env` files are ignored; `.env.example` documents the variables.
+- Run every check that exists for the area you touched (`make help`). CI runs the API checks on
+  every pull request.
+- Never commit secrets. `.env` files are ignored; `.env.example` documents the variables. CI fails
+  if any other `.env` file is tracked.
 
 ## Code standards
 
