@@ -86,6 +86,9 @@ def _create_roles() -> None:
     # superuser absorbs the statement trivially. Downgrade revokes it before the
     # DROP ROLE.
     op.execute("GRANT leadroute_owner TO CURRENT_USER")
+    # Taking table ownership also requires CREATE on the table's schema, and on
+    # Supabase the public schema is not owned by the administrative role.
+    op.execute("GRANT USAGE, CREATE ON SCHEMA public TO leadroute_owner")
     app_exists = bind.execute(
         sa.text("SELECT 1 FROM pg_roles WHERE rolname = 'leadroute_app'")
     ).scalar()
@@ -521,12 +524,22 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Reverse everything. Policies and indexes die with their tables."""
-    op.execute("REVOKE ALL ON SCHEMA public FROM leadroute_app")
+    """Reverse everything. Policies and indexes die with their tables.
+
+    The tables belong to ``leadroute_owner``, and on a non-superuser host the
+    administrative role can only drop them through that membership — so it puts
+    the role on and takes it off again around the drops.
+    """
+    op.execute("SET ROLE leadroute_owner")
     for table in DROP_ORDER:
         op.drop_table(table)
+    op.execute("RESET ROLE")
+    op.execute("REVOKE ALL ON SCHEMA public FROM leadroute_app")
     op.execute("DROP ROLE IF EXISTS leadroute_app")
-    # The upgrade granted this membership so the ownership transfer could SET ROLE;
-    # a role with members cannot be dropped, so revoke first.
+    # The upgrade granted this membership and the schema privileges so the
+    # ownership transfer could SET ROLE; a role with members cannot be dropped,
+    # so revoke both first.
+    op.execute("REVOKE CREATE ON SCHEMA public FROM leadroute_owner")
+    op.execute("REVOKE USAGE ON SCHEMA public FROM leadroute_owner")
     op.execute("REVOKE leadroute_owner FROM CURRENT_USER")
     op.execute("DROP ROLE IF EXISTS leadroute_owner")
