@@ -1,0 +1,5 @@
+# pnpm reads workspace members only from this file. Turborepo needs it too: with the root as the
+# only package, `turbo run lint` calls the root's own `lint` script and fails on the recursion.
+packages:
+  - 'apps/*'
+  - 'packages/*'
