@@ -1,4 +1,4 @@
 # Store text files with LF line endings and check them out as LF on every platform.
-# Without this, a Windows checkout with core.autocrlf=true turns the Makefile's tabs and
-# line endings into CRLF and make stops parsing it.
+# Without this, a Windows checkout with core.autocrlf=true converts them to CRLF in the
+# working copy.
 * text=auto eol=lf
