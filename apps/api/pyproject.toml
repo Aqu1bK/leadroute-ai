@@ -1,0 +1,37 @@
+# LeadRoute AI — HTTP API package.
+#
+# Dependencies are pinned to one patch line (compatible release) at the versions verified on
+# 2026-12-20. The lockfile for the whole Python workspace is uv.lock at the repository root.
+
+[project]
+name = "leadroute-api"
+version = "0.0.0"
+description = "HTTP API for LeadRoute AI"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi~=0.168.3",
+    "uvicorn[standard]~=0.58.0",
+    "pydantic~=2.14.4",
+    "pydantic-settings~=2.16.4",
+    "sqlalchemy~=2.1.10",
+    "alembic~=1.20.1",
+    "structlog~=26.1.0",
+    "openai~=3.74.1",
+    "langgraph~=1.3.5",
+    "deepeval~=4.3.7",
+    "inngest~=0.5.21",
+]
+
+[dependency-groups]
+dev = [
+    "pytest~=9.2.0",
+    "httpx~=0.29.0",
+    "ruff~=0.17.8",
+    "mypy~=2.5.0",
+]
+
+[tool.pytest.ini_options]
+# pytest-asyncio is not a dependency of ours; it arrives through deepeval. Setting its default
+# loop scope only silences a deprecation warning. "function" is the value pytest-asyncio plans to
+# use by default.
+asyncio_default_fixture_loop_scope = "function"
