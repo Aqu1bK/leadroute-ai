@@ -1,8 +1,8 @@
 # ADR-004: Row-level security as backstop, repository filter as primary guard
 
-- **Status**: Accepted (build plan v1.0) · 2026-12-20
+- **Status**: Accepted (build plan v1.0) · 2026-12-20 · amended 2026-12-20 (see the end of this record)
 - **Deciders**: Mohd Aquib Khan (project owner)
-- **Related**: [architecture.md §8.1](../architecture.md#81-multi-tenancy) (and OQ-1 in §9)
+- **Related**: [architecture.md §8.1](../architecture.md#81-multi-tenancy) · [ADR-007](ADR-007-better-auth-identity-provider.md) (identity provider)
 
 ## Context
 
@@ -49,7 +49,7 @@ The exact policy expression and the connection role are implemented in Phase 3.
 - A missing filter in application code is stopped by the database.
 - A wrong or missing policy is stopped by the repository layer.
 - The policy reads a connection setting, not one auth vendor's token claims, so it does not depend
-  on which identity provider is chosen (OQ-1).
+  on the identity provider (decided in [ADR-007](ADR-007-better-auth-identity-provider.md)).
 
 **Negative**
 
@@ -68,7 +68,7 @@ The exact policy expression and the connection role are implemented in Phase 3.
 | Application-layer filtering only | One mistake away from a leak, with nothing behind it. |
 | One schema per tenant | Migrations multiply by tenant count; not workable for one maintainer. |
 | One database per tenant | Operational cost far beyond a free tier. |
-| Policies based on Supabase Auth claims (`auth.uid()`) | Ties every policy to Supabase Auth, which conflicts with the identity decision still open in OQ-1. |
+| Policies based on Supabase Auth claims (`auth.uid()`) | Ties every policy to Supabase Auth, while the chosen identity provider is Better Auth ([ADR-007](ADR-007-better-auth-identity-provider.md)). |
 
 ## Sources (accessed 2026-12-20)
 
@@ -77,5 +77,18 @@ The exact policy expression and the connection role are implemented in Phase 3.
 
 ## Revisit when
 
-- The identity provider is decided (confirm the connection-setting approach still fits).
+- ~~The identity provider is decided (confirm the connection-setting approach still fits).~~ Done
+  2026-12-20 — see the amendment below.
 - Measured query latency shows the policy check matters at scale.
+
+## Amendment — 2026-12-20
+
+OQ-1 is resolved by [ADR-007](ADR-007-better-auth-identity-provider.md): Better Auth is the identity
+provider, and the API verifies the JWTs its JWT plugin issues. The revisit trigger above has fired.
+The connection-setting approach is **confirmed unchanged**: the policy still reads
+`app.current_tenant`, which the API sets from the tenant established by the validated token. No
+policy depends on Supabase Auth.
+
+One new point for Phase 3 and Phase 4: Better Auth keeps its own tables (users, sessions,
+organizations). They are not tenant-scoped the way leads are, and this record's policies do not
+cover them by default. How they are protected is an open design task.

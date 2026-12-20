@@ -155,10 +155,10 @@ re-check before relying on them.
 Open questions are tracked with their consequences in
 [architecture.md §9](architecture.md#9-architecture-decisions). The ones that affect the product:
 
-- **OQ-1 — identity provider.** The build plan names both Better Auth (web app) and Supabase JWT
-  validation (API). One must be chosen before Phase 4.
-- **OQ-4 — runtime versions.** The plan says Node 22 and Python 3.12. Node 22 reaches end of life on
-  2027-04-30 and Python 3.12 receives security fixes only. To settle when packages are first installed.
+- **OQ-1 — identity provider. Resolved 2026-12-20.** Better Auth issues identity and the API
+  verifies its JWTs ([ADR-007](adr/ADR-007-better-auth-identity-provider.md)).
+- **OQ-4 — runtime versions. Resolved 2026-12-20.** The plan's pins stand (Python 3.12, Node 22),
+  although Node 22 reaches end of life on 2027-04-30 and Python 3.12 receives security fixes only.
 - **OQ-6 — vendor allowances.** The Apollo free allowance is unverified. If it is as small as the
   plan assumes, the demo must budget enrichment calls carefully.
 

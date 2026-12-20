@@ -1,9 +1,10 @@
 # Architecture
 
-> LeadRoute AI · arc42 architecture documentation · Version 1.0 · 2026-12-20
+> LeadRoute AI · arc42 architecture documentation · Version 1.1 · 2026-12-20
 >
-> Status: **design**. No application code exists yet. This document describes the intended system
-> and names what is still undecided. Sections follow the [arc42 template](https://docs.arc42.org/home).
+> Status: **design, landing phase by phase**. This document describes the intended system, names
+> what is still undecided (§9), and lists in §5.2 which module arrives in which phase. Sections
+> follow the [arc42 template](https://docs.arc42.org/home).
 
 **Contents** — 1. [Introduction and goals](#1-introduction-and-goals) · 2. [Constraints](#2-constraints) ·
 3. [Context and scope](#3-context-and-scope) · 4. [Solution strategy](#4-solution-strategy) ·
@@ -52,16 +53,15 @@ shape this architecture:
 ### 2.1 Technical
 
 - **Stack is fixed by the build plan.** Versions below are the latest releases on the public
-  registries on 2026-12-20. They are **not pinned yet**; each is pinned in the phase that first
-  installs it.
+  registries on 2026-12-20. Exact pins live in `apps/api/pyproject.toml` and its lockfile.
 
   | Layer | Components (latest release, 2026-12-20) |
   |---|---|
-  | API | Python 3.12+ · FastAPI 0.168 · Pydantic 2.14 · SQLAlchemy 2.1 · Alembic 1.20 · structlog 26.1 |
-  | AI | LangGraph 1.3 · OpenAI SDK 3.74 (the plan says 1.x — see OQ-8) · DeepEval 4.3 |
+  | API | Python 3.12 · FastAPI 0.168 · Pydantic 2.14 · SQLAlchemy 2.1 · Alembic 1.20 · structlog 26.1 |
+  | AI | LangGraph 1.3 · OpenAI SDK 3.74 (pinned 3.74.x) · DeepEval 4.3 |
   | Jobs | Inngest Python SDK 0.5 |
-  | Web | Node.js 22.12+ · Next.js 16.5 · React 19.3 · TypeScript 7.1 · Tailwind 4.3 · TanStack Query 5 · Zod 4.6 (the plan says v3 — see OQ-9) · Better Auth 1.7 |
-  | Tooling | uv 0.14 · pnpm 12.30 · Turborepo 2.11 · pytest 9.2 (the plan says 8.x) · ruff 0.17 · mypy 2.5 |
+  | Web | Node.js 22 · Next.js 16.5 · React 19.3 · TypeScript 7.1 · Tailwind 4.3 · TanStack Query 5 · Zod 4.6 (pinned 4.x) · Better Auth 1.7 |
+  | Tooling | uv 0.14 · pnpm 12.30 · Turborepo 2.11 · pytest 9.2 (pinned 9.x) · ruff 0.17 · mypy 2.5 |
   | Data | PostgreSQL (major version open — see OQ-5) |
 
 - **PostgreSQL row security behaves as documented**, not as we might wish: superusers and roles
@@ -162,6 +162,9 @@ Eight decisions carry the rest of the design.
 8. **One error envelope, structured logs everywhere.** Handlers translate exceptions into a
    standard body; services log with bound context (lead id, tenant id).
 
+One identity decision sits under all of them: Better Auth is the identity provider and the API
+verifies the JWTs its JWT plugin issues (ADR-007).
+
 ## 5. Building block view
 
 ### 5.1 Containers
@@ -195,11 +198,12 @@ ASCII fallback:
 
 ### 5.2 Planned modules
 
-Every module below is **planned**. None exists before its phase.
+Each module below arrives in the phase listed.
 
 | Area | Planned location | Phase |
 |---|---|---|
 | API routes | `apps/api/app/api/v1/endpoints/` (webhooks, leads, pipelines, integrations, evals, health) | 2, 5, 8, 9, 10 |
+| Application, config, errors, logging | `apps/api/app/` (`main.py`, `config.py`, `errors.py`, `logging_config.py`) | 2 |
 | Auth and roles | `apps/api/app/auth/` | 4 |
 | Data models and session | `apps/api/app/db/` | 3 |
 | Agents | `apps/api/app/agents/` (enrichment, scoring, routing) | 6, 7, 8 |
@@ -248,7 +252,8 @@ The same flow in ASCII:
    ├──────────────▶│ verify      │           │             │
    │               ├─insert────▶│           │             │
    │               ├─event────────────────▶│             │
-   │◀────202───────┤             │ enrich ─▶│──lookup────▶│
+   │◀────202───────┤             │           │             │
+   │               │             │ enrich ─▶│──lookup────▶│
    │               │             ├─store────│             │
    │               │             │ score ──▶│──LLM call──▶│
    │               │             ├─store────│             │
@@ -368,12 +373,14 @@ Where the Inngest functions run in production is open (OQ-2).
   (`SET LOCAL app.current_tenant`). This only protects anything if the application's database role
   is subject to RLS — a `BYPASSRLS` or owner role silently disables it. The migration phase must
   create a dedicated role and prove it with a cross-tenant test.
-- The tenant context comes from the validated token, never from request body fields.
+- The tenant context comes from the validated Better Auth token (ADR-007), never from request body
+  fields.
 
 ### 8.2 Security
 
 - Inbound webhooks: optional HMAC signature; required in production for tenants that enable it.
-- API access: bearer token validated on every request; role checked by dependency.
+- API access: a Better Auth JWT is validated on every request (ADR-007); the role is checked by a
+  dependency.
 - Prompt injection: lead text is passed as delimited data inside a fixed instruction; output must
   match a schema; attempts are flagged.
 - Secrets: environment variables only, documented in `.env.example`, never committed.
@@ -412,26 +419,27 @@ per lead and step, so a retry cannot create a second enrichment or score.
 | ADR-001 | Python and FastAPI for the backend | [ADR-001](adr/ADR-001-python-fastapi-backend.md) | Accepted (build plan v1.0) |
 | ADR-002 | LangGraph for orchestration | [ADR-002](adr/ADR-002-langgraph-for-orchestration.md) | Accepted (build plan v1.0) |
 | ADR-003 | Provider abstraction through OpenAI-compatible endpoints | [ADR-003](adr/ADR-003-provider-abstraction-pattern.md) | Accepted (build plan v1.0) |
-| ADR-004 | Row-level security as backstop, repository filter as primary guard | [ADR-004](adr/ADR-004-rls-tenant-isolation.md) | Accepted (build plan v1.0) |
+| ADR-004 | Row-level security as backstop, repository filter as primary guard | [ADR-004](adr/ADR-004-rls-tenant-isolation.md) | Accepted (build plan v1.0); amended 2026-12-20 |
 | ADR-005 | DeepEval eval harness in CI | [ADR-005](adr/ADR-005-deepeval-for-ci.md) | Accepted (build plan v1.0) |
 | ADR-006 | `jsonb` for raw lead payloads | [ADR-006](adr/ADR-006-postgres-jsonb-for-flexible-payloads.md) | Accepted (build plan v1.0) |
+| ADR-007 | Better Auth as the identity provider, verified through its JWT plugin | [ADR-007](adr/ADR-007-better-auth-identity-provider.md) | Accepted (2026-12-20) |
 
 ### Open questions
 
-Each needs a decision before the phase named. They are recorded here rather than as new ADRs
-because the Phase 1 file list fixes the ADR set.
+Each needs a decision before the phase named. When one is decided, it is recorded as an ADR, as
+OQ-1 was.
 
-| ID | Question | Why it matters | Recommendation | Decide by |
-|---|---|---|---|---|
-| OQ-1 | Which system issues the identity the API trusts: Better Auth or Supabase Auth? | The plan uses Better Auth in the web app but specifies "Supabase JWT validation" in the API. Better Auth issues its own sessions and documents a migration path *away* from Supabase Auth ([docs](https://better-auth.com/docs/llms.txt)), so the two cannot both be right. | Better Auth as the identity provider, its organization plugin for tenants, and its JWT or bearer plugin for the API ([JWT](https://better-auth.com/docs/plugins/jwt), [bearer](https://better-auth.com/docs/plugins/bearer)). | Phase 4 |
-| OQ-2 | Where do Inngest functions run in production? | Inngest's Python quickstart serves functions from the FastAPI app. On Render's free tier that process sleeps after 15 idle minutes, so the first job after a pause pays a cold start against the 60-second target. | Keep one process for now; measure cold-start latency before Phase 12 and decide between a paid instance, a keep-alive, or accepting the delay for the demo. | Phase 12 |
-| OQ-3 | Does the Bedrock provider belong in the first release? | The plan lists `bedrock_provider.py`, but the base-URL pattern of ADR-003 assumes an OpenAI-compatible endpoint. Whether Bedrock offers one was not verified. | Leave it out until asked for; ADR-003 covers OpenAI-compatible providers only. | Phase 7 |
-| OQ-4 | Node 22 or newer? Python 3.12 or newer? | Node 22 reaches end of life on 2027-04-30 ([schedule](https://github.com/nodejs/Release)); Python 3.12 receives security fixes only ([status](https://devguide.python.org/versions/)). | Floors stay `>=22.12.0` and `>=3.12`; develop and test on Node 24 and Python 3.14. | Phase 2 |
-| OQ-5 | Which PostgreSQL major version? | The plan says 16; PostgreSQL 19 is current upstream ([versioning](https://www.postgresql.org/support/versioning/)). Supabase's default was not verified. | Use whatever the Supabase project provides; pin it in the Compose file to match. | Phase 3 |
-| OQ-6 | What is Apollo's free monthly allowance? | The plan assumes 75 credits. Company enrichment costs 1 credit and people enrichment 1–9 ([docs](https://docs.apollo.io/docs/api-pricing)); a small allowance limits the demo. | Confirm in the account before Phase 6 and budget calls per lead. | Phase 6 |
-| OQ-7 | Where is `pnpm-workspace.yaml`? | pnpm reads workspace members only from that file ([docs](https://pnpm.io/workspaces)); it is missing from the plan's tree. | Add it when the web package is created. | Phase 11 |
-| OQ-8 | Which OpenAI SDK major? | The plan says 1.x; the registry is at 3.74. Its API surface was not reviewed. | Re-verify the structured-output calls at Phase 7. | Phase 7 |
-| OQ-9 | Which Zod major? | The plan says v3; the registry is at 4.6. | Decide when the web package is created. | Phase 11 |
+| ID | Question | Why it matters | Recommendation | Decide by | Status |
+|---|---|---|---|---|---|
+| OQ-1 | Which system issues the identity the API trusts: Better Auth or Supabase Auth? | The plan used Better Auth in the web app but specified "Supabase JWT validation" in the API. Better Auth issues its own sessions and documents a migration path *away* from Supabase Auth ([docs](https://better-auth.com/docs/llms.txt)), so the two could not both be right. | Better Auth as the identity provider, its organization plugin for tenants, and its JWT or bearer plugin for the API ([JWT](https://better-auth.com/docs/plugins/jwt), [bearer](https://better-auth.com/docs/plugins/bearer)). | Phase 4 | **Resolved 2026-12-20** — Better Auth with its JWT plugin; [ADR-007](adr/ADR-007-better-auth-identity-provider.md) |
+| OQ-2 | Where do Inngest functions run in production? | Inngest's Python quickstart serves functions from the FastAPI app. On Render's free tier that process sleeps after 15 idle minutes, so the first job after a pause pays a cold start against the 60-second target. | Keep one process for now; measure cold-start latency before Phase 12 and decide between a paid instance, a keep-alive, or accepting the delay for the demo. | Phase 12 | Open |
+| OQ-3 | Does the Bedrock provider belong in the first release? | The plan lists `bedrock_provider.py`, but the base-URL pattern of ADR-003 assumes an OpenAI-compatible endpoint. Whether Bedrock offers one was not verified. | Leave it out until asked for; ADR-003 covers OpenAI-compatible providers only. | Phase 7 | Open |
+| OQ-4 | Node 22 or newer? Python 3.12 or newer? | Node 22 reaches end of life on 2027-04-30 ([schedule](https://github.com/nodejs/Release)); Python 3.12 receives security fixes only ([status](https://devguide.python.org/versions/)). | Keep the plan's pins; floors stay `>=22.12.0` and `>=3.12`. | Phase 2 | **Resolved 2026-12-20** — the pins stand: Python 3.12, Node 22 |
+| OQ-5 | Which PostgreSQL major version? | The plan says 16; PostgreSQL 19 is current upstream ([versioning](https://www.postgresql.org/support/versioning/)). Supabase's default was not verified. | Use whatever the Supabase project provides; pin it in the Compose file to match. | Phase 3 | Open |
+| OQ-6 | What is Apollo's free monthly allowance? | The plan assumes 75 credits. Company enrichment costs 1 credit and people enrichment 1–9 ([docs](https://docs.apollo.io/docs/api-pricing)); a small allowance limits the demo. | Confirm in the account before Phase 6 and budget calls per lead. | Phase 6 | Open |
+| OQ-7 | Where is `pnpm-workspace.yaml`? | pnpm reads workspace members only from that file ([docs](https://pnpm.io/workspaces)); it is missing from the plan's tree. | Add it when the web package is created. | Phase 11 | Open |
+| OQ-8 | Which OpenAI SDK major? | The plan said 1.x; the registry is at 3.74. Its API surface was not reviewed. | Re-verify the structured-output calls at Phase 7. | Phase 7 | **Resolved 2026-12-20** — pinned 3.74.x; the structured-output calls are still re-verified at Phase 7 |
+| OQ-9 | Which Zod major? | The plan said v3; the registry is at 4.6. | Decide when the web package is created. | Phase 11 | **Resolved 2026-12-20** — pinned 4.x |
 
 ## 10. Quality requirements
 
@@ -449,15 +457,15 @@ because the Phase 1 file list fixes the ADR set.
 
 | ID | Risk | Impact | Mitigation |
 |---|---|---|---|
-| R-1 | Two identity systems in the plan (OQ-1) | Auth built twice or insecurely | Decide before Phase 4 |
+| R-1 | Two identity systems in the plan (OQ-1) | Auth built twice or insecurely | **Resolved 2026-12-20** — one provider chosen in [ADR-007](adr/ADR-007-better-auth-identity-provider.md) |
 | R-2 | Free-tier sleep and pause cycles | Demo latency spikes; 50 ms and 60 s targets unreachable after idle | Measure; state measured numbers, not targets, in the README |
 | R-3 | Small vendor allowances | Demo exhausts credits | Cache enrichment; budget calls per lead (OQ-6) |
 | R-4 | LLM scoring is probabilistic | Confident but wrong scores | Eval gate before any quality claim (ADR-005) |
-| R-5 | Dependencies moved since the plan was written (OpenAI SDK, pytest, Zod) | Examples and patterns in the plan are outdated | Re-verify every API surface in its phase; log conflicts |
+| R-5 | Dependencies moved since the plan was written (OpenAI SDK, pytest, Zod) | Examples and patterns in the plan are outdated | Re-verify every API surface in its phase; majors decided 2026-12-20 |
 | R-6 | Raw payloads hold personal data | Privacy exposure | Retention policy and access rules before real data (§8.2) |
 | R-7 | The "only open-source engine" positioning is unverified | Credibility if challenged | Phrase as a thesis until a survey supports it |
 | R-8 | One maintainer | Slow fixes, bus factor of one | Documentation, ADRs, simple operations |
-| R-9 | Node 22 end of life on 2027-04-30 | Unsupported runtime | Move the floor to 24 when convenient (OQ-4) |
+| R-9 | Node 22 end of life on 2027-04-30 | Unsupported runtime | Raise the floor to 24 when convenient (OQ-4) |
 
 ## 12. Glossary
 

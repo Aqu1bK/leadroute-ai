@@ -3,7 +3,7 @@
 **Inbound lead enrichment, AI intent scoring and rule-based CRM routing — open source, self-hostable, bring your own keys.**
 
 > **Status: foundation (Phase 1).** This repository currently contains the product contract, the
-> architecture documentation, six architecture decision records and the toolchain configuration.
+> architecture documentation, seven architecture decision records and the toolchain configuration.
 > There is no application code yet. The [roadmap](#roadmap) says what comes next, and nothing on
 > this page is a measured result unless it says so.
 
@@ -103,7 +103,7 @@ There is nothing to run yet. The API arrives in Phase 2 and the dashboard in Pha
 | 2 | API skeleton: config, logging, error envelope, health check | next |
 | 2.5 | CI gate | planned |
 | 3 | Database schema, migrations, row-level security, seed data | planned |
-| 4 | Authentication and roles | planned (identity provider to be decided) |
+| 4 | Authentication and roles | planned (Better Auth, see ADR-007) |
 | 5 | Webhook intake and lead storage | planned |
 | 6 | Waterfall enrichment | planned |
 | 7 | LLM intent scoring | planned |
@@ -131,7 +131,7 @@ These are **targets**, not results. Nothing has been measured yet.
 
 - [Product contract](docs/product-contract.md) — users, requirements, scope, constraints
 - [Architecture](docs/architecture.md) — context, containers, runtime views, open questions, risks
-- [Architecture decision records](docs/adr) — six decisions with alternatives and sources
+- [Architecture decision records](docs/adr) — seven decisions with alternatives and sources
 
 ## Contributing and license
 
