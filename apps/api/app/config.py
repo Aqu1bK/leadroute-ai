@@ -1,0 +1,69 @@
+"""Application settings.
+
+Every value comes from the environment, or from a `.env` file at the repository
+root, so the same code runs unchanged in each environment.
+"""
+
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+from typing import Final
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from starlette.requests import Request
+
+# This file is app/config.py, three levels below the repository root.
+REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+
+
+class Environment(StrEnum):
+    """Where this process runs."""
+
+    LOCAL = "local"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class LogLevel(StrEnum):
+    """Log levels, named as in the standard library."""
+
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
+
+
+class LogFormat(StrEnum):
+    """Rendering of log lines."""
+
+    CONSOLE = "console"
+    JSON = "json"
+
+
+class Settings(BaseSettings):
+    """Runtime configuration; environment variables override the defaults."""
+
+    model_config = SettingsConfigDict(
+        env_file=REPO_ROOT / ".env",
+        env_file_encoding="utf-8",
+        # The .env file also holds variables for later phases;
+        # unknown keys are not errors.
+        extra="ignore",
+    )
+
+    environment: Environment = Environment.LOCAL
+    log_level: LogLevel = LogLevel.INFO
+    log_format: LogFormat = LogFormat.CONSOLE
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Read the environment once per process."""
+    return Settings()
+
+
+def get_app_settings(request: Request) -> Settings:
+    """The settings this application instance was built with."""
+    settings: Settings = request.app.state.settings
+    return settings
