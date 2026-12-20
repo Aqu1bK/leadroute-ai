@@ -1,6 +1,7 @@
 """Shared fixtures: an app built from fixed settings, never from the environment."""
 
 import os
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,8 +93,15 @@ def database() -> Iterator[None]:
 
 @pytest.fixture(scope="session")
 def owner_engine(database: None) -> Iterator[Engine]:
-    """The administrative-role engine; migrations and fixture data use it."""
-    engine = create_engine(_owner_url())
+    """The administrative-role engine; migrations and fixture data use it.
+
+    ``prepare_threshold=None`` keeps every statement on the simple query protocol:
+    the Supabase session pooler runs ``DISCARD ALL`` when a client leaves, and
+    prepared statements plus that deallocation wedged a connection during the first
+    remote run (2026-12-21) — an inserted lead sat uncommitted and every later
+    cleanup cascade waited on its transaction.
+    """
+    engine = create_engine(_owner_url(), connect_args={"prepare_threshold": None})
     yield engine
     engine.dispose()
 
@@ -101,7 +109,7 @@ def owner_engine(database: None) -> Iterator[Engine]:
 @pytest.fixture(scope="session")
 def app_engine(database: None) -> Iterator[Engine]:
     """The application-role engine (leadroute_app): what every test must go through."""
-    engine = create_engine(_app_url())
+    engine = create_engine(_app_url(), connect_args={"prepare_threshold": None})
     yield engine
     engine.dispose()
 
@@ -132,16 +140,42 @@ def isolated_tenants(owner_engine: Engine) -> Iterator[IsolatedTenants]:
 
     On a superuser connection RLS is bypassed outright; the tenant setting is supplied
     anyway so the fixture behaves identically on hosts where the administrative role is
-    subject to RLS (FORCE, per docs/adr/ADR-004). Each ``set_current_tenant`` call
-    overwrites the transaction's setting, so one transaction can write both tenants.
-    Cleanup deletes the tenants — the CASCADE foreign keys remove the rest — with the
-    same per-tenant setting.
+    subject to RLS (FORCE, per docs/adr/ADR-004). Two disciplines make that real:
+
+    - **Per-tenant flush.** Every delete (and every insert) is flushed while ITS
+      tenant's setting is bound — the next ``set_current_tenant`` must never see an
+      unflushed statement for the previous tenant, or the policy silently skips the
+      row. Locally a superuser bypasses RLS, so a sequencing bug here is invisible;
+      it poisoned the first Supabase run (2026-12-21).
+    - **``statement_timeout = 0`` on this fixture's sessions.** Remote hosts cap it
+      (Supabase: 2 minutes), and a cancelled cleanup poisons every later test. A
+      pre-clean at setup recovers whatever a cancelled cleanup left behind.
     """
     factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
     role_ids: dict[str, UUID] = {}
     tenant_a = Tenant(id=uuid4(), name="Test Tenant A", slug="test-tenant-a")
     tenant_b = Tenant(id=uuid4(), name="Test Tenant B", slug="test-tenant-b")
+
+    def delete_both(session: Session) -> None:
+        """Delete both tenants by slug, one flushed delete per bound tenant."""
+        for tenant in (tenant_a, tenant_b):
+            found = session.scalar(select(Tenant).where(Tenant.slug == tenant.slug))
+            if found is None:
+                continue
+            set_current_tenant(session, found.id)
+            session.delete(found)
+            session.flush()
+
     with factory() as session:
+        # statement_timeout: remote hosts cap it (Supabase: 2 minutes); a cancelled
+        # cleanup poisons every later test, so lift it for fixture sessions.
+        # idle_in_transaction_session_timeout: a setup that wedges mid-transaction
+        # must kill its own transaction instead of blocking every later cascade
+        # forever — the first remote run hung exactly this way.
+        session.execute(text("SET statement_timeout = 0"))
+        session.execute(text("SET idle_in_transaction_session_timeout = '15s'"))
+        delete_both(session)
+        session.commit()
         for role_name in RoleName:
             role = session.scalar(select(Role).where(Role.name == role_name.value))
             if role is None:
@@ -159,6 +193,8 @@ def isolated_tenants(owner_engine: Engine) -> Iterator[IsolatedTenants]:
             dedup_key="fixture-lead-a",
         )
         session.add(lead_a)
+        session.flush()
+        session.commit()
         set_current_tenant(session, tenant_b.id)
         session.add(tenant_b)
         lead_b = Lead(
@@ -169,6 +205,7 @@ def isolated_tenants(owner_engine: Engine) -> Iterator[IsolatedTenants]:
             dedup_key="fixture-lead-b",
         )
         session.add(lead_b)
+        session.flush()
         session.commit()
     data = IsolatedTenants(
         tenant_a_id=tenant_a.id,
@@ -179,7 +216,13 @@ def isolated_tenants(owner_engine: Engine) -> Iterator[IsolatedTenants]:
     )
     yield data
     with factory() as session:
-        for tenant in (tenant_a, tenant_b):
-            set_current_tenant(session, tenant.id)
-            session.delete(session.get(Tenant, tenant.id))
-        session.commit()
+        session.execute(text("SET statement_timeout = 0"))
+        session.execute(text("SET idle_in_transaction_session_timeout = '15s'"))
+        try:
+            delete_both(session)
+            session.commit()
+        except Exception:
+            session.rollback()
+            warnings.warn(
+                "isolated_tenants cleanup failed; the next run's pre-clean recovers"
+            )
