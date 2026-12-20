@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
-from app.config import Environment, Settings
+from app.config import Environment, Settings, get_settings
 from app.db.models import Lead, Role, RoleName, Tenant
 from app.main import create_app
 from app.security.tenant_isolation import set_current_tenant
@@ -76,6 +76,11 @@ def database() -> Iterator[None]:
     owner_url, app_url = _owner_url(), _app_url()
     os.environ["OWNER_DATABASE_URL"] = owner_url
     os.environ["DATABASE_URL"] = app_url
+    # Importing app.main caches get_settings() with whatever `.env` held at import
+    # time; the pinned environment must win, so drop the cache before alembic reads
+    # the settings. Without this, a `.env` pointing at a remote host silently
+    # redirects the schema tests (observed 2026-12-21: the roundtrip hit Supabase).
+    get_settings.cache_clear()
     probe = create_engine(owner_url)
     try:
         with probe.connect() as connection:
@@ -224,5 +229,6 @@ def isolated_tenants(owner_engine: Engine) -> Iterator[IsolatedTenants]:
         except Exception:
             session.rollback()
             warnings.warn(
-                "isolated_tenants cleanup failed; the next run's pre-clean recovers"
+                "isolated_tenants cleanup failed; the next run's pre-clean recovers",
+                stacklevel=2,
             )
