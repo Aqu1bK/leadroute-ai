@@ -1,10 +1,12 @@
 # LeadRoute AI — common commands.
 #
-# Every target delegates to a package script, so on Windows without GNU make
-# you can run the underlying command directly (for example `pnpm lint`).
-# Python targets are added when the API package arrives (Phase 2).
+# Every target delegates to a package script or a uv command, so on Windows without GNU make
+# you can run the underlying command directly. Lint, format, typecheck and test cover the API
+# only until the web app arrives (Phase 11).
 
 .DEFAULT_GOAL := help
+
+API_DIR := apps/api
 
 .PHONY: help install lint format typecheck test build dev
 
@@ -14,17 +16,17 @@ help: ## List available targets
 install: ## Install Node dependencies (pnpm)
 	pnpm install
 
-lint: ## Lint all workspace packages
-	pnpm lint
+lint: ## Lint the API with ruff
+	cd $(API_DIR) && uv run ruff check .
 
-format: ## Format code in all workspace packages
-	pnpm format
+format: ## Format the API with ruff
+	cd $(API_DIR) && uv run ruff format .
 
-typecheck: ## Type-check all workspace packages
-	pnpm typecheck
+typecheck: ## Type-check the API with mypy in strict mode
+	cd $(API_DIR) && uv run mypy app
 
-test: ## Run tests in all workspace packages
-	pnpm test
+test: ## Run the API tests with pytest
+	cd $(API_DIR) && uv run pytest
 
 build: ## Build all workspace packages
 	pnpm build
