@@ -56,6 +56,19 @@ class Settings(BaseSettings):
     log_level: LogLevel = LogLevel.INFO
     log_format: LogFormat = LogFormat.CONSOLE
 
+    # ---- Database (Phase 3) ----
+    # Two connections, per decision D-4 (2026-12-20) and ADR-004: the API runs as the
+    # RLS-bound role `leadroute_app` (database_url); migrations and the seed script run
+    # through the administrative role (owner_database_url). The defaults are throwaway
+    # credentials for the local Docker container and CI's service container
+    # (`postgres:postgres` on localhost:5432); real deployments override both here.
+    database_url: str = (
+        "postgresql+psycopg://leadroute_app:leadroute@localhost:5432/postgres"
+    )
+    owner_database_url: str = (
+        "postgresql+psycopg://postgres:postgres@localhost:5432/postgres"
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:
