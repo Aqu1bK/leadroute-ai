@@ -95,7 +95,14 @@ def auth_users(owner_engine) -> Iterator[dict[str, UUID]]:
             (ADMIN_SUB, "member"),
             (MEMBER_SUB, "member"),
         ):
+            # The role definitions are global and may not exist yet: this fixture
+            # can run before any other fixture (or after the roundtrip emptied the
+            # tables), so it creates whatever it needs.
             role = session.scalar(select(Role).where(Role.name == role_name))
+            if role is None:
+                role = Role(name=role_name)
+                session.add(role)
+                session.flush()
             session.add(
                 UserRole(tenant_id=tenant.id, user_id=ids[sub], role_id=role.id)
             )

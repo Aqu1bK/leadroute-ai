@@ -38,3 +38,17 @@ def set_current_better_auth_id(session: Session, better_auth_id: str) -> None:
         text("SELECT set_config('app.current_better_auth_id', :subject, true)"),
         {"subject": better_auth_id},
     )
+
+
+def set_current_tenant_slug(session: Session, slug: str) -> None:
+    """Bind the webhook path's tenant slug for the current transaction only.
+
+    The ``tenants`` policy also admits the row whose slug equals this setting
+    (migration 0004): webhook authentication must find the tenant row before any
+    tenant setting is bound. The signature check after the lookup is what actually
+    authenticates the caller.
+    """
+    session.execute(
+        text("SELECT set_config('app.current_tenant_slug', :slug, true)"),
+        {"slug": slug},
+    )

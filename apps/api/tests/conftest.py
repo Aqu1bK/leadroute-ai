@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 APPS_API_DIR = Path(__file__).resolve().parents[1]
 
@@ -106,7 +107,11 @@ def owner_engine(database: None) -> Iterator[Engine]:
     remote run (2026-12-21) — an inserted lead sat uncommitted and every later
     cleanup cascade waited on its transaction.
     """
-    engine = create_engine(_owner_url(), connect_args={"prepare_threshold": None})
+    engine = create_engine(
+        _owner_url(),
+        connect_args={"prepare_threshold": None},
+        poolclass=NullPool,
+    )
     yield engine
     engine.dispose()
 
@@ -114,7 +119,11 @@ def owner_engine(database: None) -> Iterator[Engine]:
 @pytest.fixture(scope="session")
 def app_engine(database: None) -> Iterator[Engine]:
     """The application-role engine (leadroute_app): what every test must go through."""
-    engine = create_engine(_app_url(), connect_args={"prepare_threshold": None})
+    engine = create_engine(
+        _app_url(),
+        connect_args={"prepare_threshold": None},
+        poolclass=NullPool,
+    )
     yield engine
     engine.dispose()
 

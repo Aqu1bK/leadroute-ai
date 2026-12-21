@@ -95,7 +95,14 @@ def seed_demo_tenant(session: Session) -> str:
         # The id is generated here: the RLS policy on `tenants` compares the row's id
         # with the transaction's app.current_tenant setting — the setting must name
         # the id before the row exists.
-        tenant = Tenant(id=uuid4(), name="Demo Tenant", slug=DEMO_TENANT_SLUG)
+        tenant = Tenant(
+            id=uuid4(),
+            name="Demo Tenant",
+            slug=DEMO_TENANT_SLUG,
+            # Throwaway development secret (documented in .env.example); production
+            # tenants set their own and never rely on a fallback (decision PM-1).
+            webhook_hmac_secret="demo-webhook-secret",
+        )
     set_current_tenant(session, tenant.id)
     session.add(tenant)
     session.flush()
