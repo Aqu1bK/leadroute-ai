@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import time
+import warnings
 from collections.abc import Iterator
 from uuid import UUID, uuid4
 
