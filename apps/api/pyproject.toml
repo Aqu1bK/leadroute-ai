@@ -19,6 +19,9 @@ dependencies = [
     # auto-prepare can be switched off for transaction-mode poolers (docs/adr/ADR-008 notes
     # Supabase's pooler does not support prepared statements there).
     "psycopg[binary]~=3.3.10",
+    # JWT verification against Better Auth's JWKS (decision P4-1, 2026-12-21).
+    # The crypto extra brings EdDSA/Ed25519 support.
+    "pyjwt[crypto]~=2.15.1",
     "structlog~=26.1.0",
     "openai~=3.74.1",
     "langgraph~=1.3.5",

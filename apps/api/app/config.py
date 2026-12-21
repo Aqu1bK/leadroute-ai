@@ -69,6 +69,11 @@ class Settings(BaseSettings):
         "postgresql+psycopg://postgres:postgres@localhost:5432/postgres"
     )
 
+    # ---- Identity (Phase 4) ----
+    # Better Auth's BASE_URL: the expected issuer AND audience of every JWT (P4-3),
+    # and the base of its JWKS endpoint.
+    better_auth_url: str = "http://localhost:3000"
+
 
 @lru_cache
 def get_settings() -> Settings:

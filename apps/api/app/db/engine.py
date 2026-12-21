@@ -6,19 +6,25 @@ event loop never stalls on a blocking call. The repository layer (Phase 5) is th
 where an async engine could arrive; nothing above it may bypass these factories.
 """
 
+from collections.abc import Mapping
+
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import Settings
 
-
-def create_database_engine(settings: Settings) -> Engine:
-    """Build the application engine: the RLS-bound role from ``database_url``.
+def create_database_engine(
+    database_url: str, connect_args: Mapping[str, object] | None = None
+) -> Engine:
+    """Build the application engine for one URL.
 
     ``pool_pre_ping`` revalidates connections taken from the pool, which absorbs the
-    server-side disconnects a transaction-mode pooler can produce.
+    server-side disconnects a transaction-mode pooler can produce. Callers pass
+    driver-specific ``connect_args`` — for psycopg, ``prepare_threshold=None`` keeps
+    statements on the simple query protocol behind transaction-mode poolers.
     """
-    return create_engine(settings.database_url, pool_pre_ping=True)
+    return create_engine(
+        database_url, pool_pre_ping=True, connect_args=dict(connect_args or {})
+    )
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:

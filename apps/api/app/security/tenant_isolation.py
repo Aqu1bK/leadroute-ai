@@ -25,3 +25,16 @@ def set_current_tenant(session: Session, tenant_id: UUID) -> None:
         text("SELECT set_config('app.current_tenant', :tenant_id, true)"),
         {"tenant_id": str(tenant_id)},
     )
+
+
+def set_current_better_auth_id(session: Session, better_auth_id: str) -> None:
+    """Bind the token subject for the current transaction only.
+
+    The ``users`` policy also admits the row whose ``better_auth_id`` equals this
+    setting (migration 0002): identity resolution must find the caller's row
+    *before* the caller's tenant is known.
+    """
+    session.execute(
+        text("SELECT set_config('app.current_better_auth_id', :subject, true)"),
+        {"subject": better_auth_id},
+    )
