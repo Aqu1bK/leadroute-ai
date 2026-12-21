@@ -81,3 +81,13 @@ jobs:
       - name: Test
         working-directory: apps/api
         run: uv run --locked pytest
+
+      - name: Surface failing tests
+        # The runner's log needs admin rights to download; this repeats the run's
+        # failure lines as step annotations, which the API exposes publicly.
+        if: failure()
+        working-directory: apps/api
+        run: |
+          uv run --locked pytest -q --tb=no 2>&1 | grep -E "^(FAILED|ERROR)" | while read -r line; do
+            echo "::error::$line"
+          done
