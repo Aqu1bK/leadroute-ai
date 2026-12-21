@@ -10,10 +10,14 @@ from collections.abc import Mapping
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 
 def create_database_engine(
-    database_url: str, connect_args: Mapping[str, object] | None = None
+    database_url: str,
+    connect_args: Mapping[str, object] | None = None,
+    *,
+    unpooled: bool = False,
 ) -> Engine:
     """Build the application engine for one URL.
 
@@ -21,9 +25,17 @@ def create_database_engine(
     server-side disconnects a transaction-mode pooler can produce. Callers pass
     driver-specific ``connect_args`` — for psycopg, ``prepare_threshold=None`` keeps
     statements on the simple query protocol behind transaction-mode poolers.
+
+    ``unpooled`` hands out a fresh connection per session (NullPool). Tests use it:
+    a schema or role rebuild mid-suite would otherwise strand pooled connections
+    authenticated as a dropped role — every query on them fails with
+    "invalid role OID" (observed 2026-12-21, migration round-trip + local suite).
     """
     return create_engine(
-        database_url, pool_pre_ping=True, connect_args=dict(connect_args or {})
+        database_url,
+        pool_pre_ping=True,
+        connect_args=dict(connect_args or {}),
+        poolclass=NullPool if unpooled else None,
     )
 
 

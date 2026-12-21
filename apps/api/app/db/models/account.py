@@ -33,6 +33,9 @@ class Tenant(TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # Per-tenant webhook HMAC key (migration 0003). NULL means unsigned webhooks are
+    # accepted in the local environment only; never logged, never returned (PM-1).
+    webhook_hmac_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Role(TimestampMixin, Base):

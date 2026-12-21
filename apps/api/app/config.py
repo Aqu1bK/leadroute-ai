@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     # and the base of its JWKS endpoint.
     better_auth_url: str = "http://localhost:3000"
 
+    # ---- Intake (Phase 5) ----
+    # Development fallback for tenants without their own webhook secret: unsigned
+    # and fallback-signed webhooks are accepted in the local environment only
+    # (FR-1's "optional HMAC"). Production requires per-tenant secrets — no
+    # fallback (decision PM-1, tied to A24's production guard).
+    webhook_hmac_secret: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

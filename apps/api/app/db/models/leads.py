@@ -20,9 +20,13 @@ from app.db.models.base import Base, TimestampMixin
 
 
 class LeadStatus(StrEnum):
-    """Where a lead stands in the pipeline. Extended by later phases."""
+    """Where a lead stands in the pipeline. Extended by later phases.
 
-    NEW = "new"
+    ``RECEIVED`` is the intake status the product contract mandates (FR-1: the lead is
+    "stored with status `received`" and nothing enriches inline).
+    """
+
+    RECEIVED = "received"
 
 
 class Lead(TimestampMixin, Base):
@@ -50,7 +54,7 @@ class Lead(TimestampMixin, Base):
     )
     source: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default=LeadStatus.NEW
+        String(32), nullable=False, default=LeadStatus.RECEIVED
     )
     contact_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contact_email: Mapped[str | None] = mapped_column(

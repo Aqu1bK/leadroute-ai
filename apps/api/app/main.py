@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Final
 from uuid import uuid4
 
+import inngest.fast_api
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -24,8 +25,11 @@ from app.errors import (
     handle_validation_error,
 )
 from app.logging_config import configure_logging
+from app.workers.functions.enrichment import enrichment_stub
+from app.workers.inngest import inngest_client
 
 API_PREFIX: Final = "/api/v1"
+INNGEST_MOUNT: Final = "/api/inngest"
 REQUEST_ID_HEADER: Final = "X-Request-ID"
 
 logger: Final = structlog.get_logger(__name__)
@@ -50,6 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="LeadRoute AI API", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.include_router(api_router, prefix=API_PREFIX)
+    # The Inngest dev server (and, later, the hosted service) calls this mount to
+    # discover and run the registered functions.
+    inngest.fast_api.serve(app, inngest_client, [enrichment_stub])
     _register_exception_handlers(app)
     app.middleware("http")(add_request_context)
     return app
