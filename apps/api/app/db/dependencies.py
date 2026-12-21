@@ -6,11 +6,13 @@ the application's lifetime, and a dependency can only see its own ``Settings``.
 required behind transaction-mode poolers, harmless elsewhere.
 """
 
+import time
 from collections.abc import Generator
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Environment, Settings, get_app_settings
@@ -35,10 +37,20 @@ def get_db(
 
     The local environment runs unpooled: a schema or role rebuild mid-development
     would otherwise strand pooled connections (see ``create_database_engine``).
+
+    The connection is acquired eagerly, with one retry: a service container that
+    restarts between health check and test refuses its first connection, and one
+    transient refusal must not fail an otherwise valid request (observed on CI,
+    run #14, 2026-12-21 — "connection refused", once, mid-suite).
     """
     unpooled = settings.environment is Environment.LOCAL
     session = _factory(settings.database_url, unpooled)()
     try:
+        try:
+            session.connection()
+        except OperationalError:
+            time.sleep(1.0)
+            session.connection()
         yield session
     finally:
         session.close()
