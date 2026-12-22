@@ -22,27 +22,23 @@ jobs:
     # The platform default is 360 minutes; this job needs about two.
     timeout-minutes: 10
 
-    services:
-      postgres:
-        image: postgres:16
-        # A throwaway password: this database exists only inside the job.
-        env:
-          POSTGRES_PASSWORD: postgres
-        # The runner waits for a container's health check before it starts the job's steps, and
-        # treats a container without one as ready at once. The image starts a temporary server
-        # that listens only on the Unix socket while it initialises, so the check uses TCP.
-        # On some runner allocations postgres binds only the IPv6 socket; without
-        # the sysctl the host port mapping (which dials the container over IPv4)
-        # refuses connections mid-job. Verified via the failure diagnostics
-        # (2026-12-22): the startup log showed "listening on IPv6" and no IPv4.
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-          --sysctl net.ipv6.bindv6only=0
-
     steps:
+      - name: Start postgres
+        # A plain container on the default bridge (IPv4), not a service container:
+        # on this runner pool GitHub places service containers on an IPv6-only
+        # network (the startup log shows postgres binding only `::`, and Docker
+        # rejects the net.ipv6.bindv6only sysctl that would change it), so the host
+        # port mapping refused connections mid-job (runs #10-#15, 2026-12-21/22).
+        # The readiness wait replaces the service health check.
+        run: |
+          docker run -d --name leadroute-pg-ci             -e POSTGRES_PASSWORD=postgres             -p 127.0.0.1:5432:5432             postgres:16
+          for i in $(seq 1 30); do
+            if docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres
+
+
       - name: Check out the repository
         # Actions are pinned to a full commit SHA; the comment names the release it belongs to.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +83,10 @@ jobs:
         working-directory: apps/api
         run: uv run --locked pytest
 
+      - name: Stop postgres
+        if: always()
+        run: docker rm -f leadroute-pg-ci
+
       - name: Surface failing tests
         # The runner's log needs admin rights to download; this repeats the run's
         # failure lines as step annotations, which the API exposes publicly.
@@ -102,8 +102,8 @@ jobs:
         # in-container readiness probe, and the tail of its log as annotations.
         if: failure()
         run: |
-          CID=$(docker ps -q --filter name=postgres | head -n1)
-          echo "::error::container: ${CID:-not running} $(docker ps --filter name=postgres --format '{{.Status}}' | head -n1)"
+          CID=$(docker ps -q --filter name=leadroute-pg-ci | head -n1)
+          echo "::error::container: ${CID:-not running} $(docker ps --filter name=leadroute-pg-ci --format '{{.Status}}' | head -n1)"
           if [ -n "$CID" ]; then
             READY=$(docker exec "$CID" pg_isready -h 127.0.0.1 -U postgres 2>&1 | tail -n1)
             echo "::error::pg_isready (in container): $READY"
