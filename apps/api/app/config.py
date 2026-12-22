@@ -74,6 +74,23 @@ class Settings(BaseSettings):
     # and the base of its JWKS endpoint.
     better_auth_url: str = "http://localhost:3000"
 
+    # ---- Enrichment providers (Phase 6, BYOK, P6-4/P6-7) ----
+    # The cheap configuration is the default everywhere (decision P6-7): Apollo
+    # reveal flags off (1 credit vs up to 9 per person), Tavily on basic depth
+    # (1 credit vs 2), Hunter's test key in tests only.
+    apollo_api_key: str = ""
+    hunter_api_key: str = ""
+    tavily_api_key: str = ""
+    apollo_reveal_phone_number: bool = False
+    apollo_reveal_personal_emails: bool = False
+    tavily_search_depth: str = "basic"
+    # Optional X-Credit-Budget value for Hunter (decision P6-7): a run cannot
+    # overspend past the budget the header names.
+    hunter_credit_budget: str = ""
+    # ADR-009 re-drive sweeper bounds (Phase 6 pre-decision).
+    redrive_max_leads: int = 25
+    redrive_min_age_minutes: int = 10
+
     # ---- Intake (Phase 5) ----
     # Development fallback for tenants without their own webhook secret: unsigned
     # and fallback-signed webhooks are accepted in the local environment only

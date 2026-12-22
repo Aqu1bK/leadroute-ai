@@ -51,3 +51,22 @@ def get_db(
 
 
 DbSession = Annotated[Session, Depends(get_db)]
+
+
+def open_session(settings: Settings) -> Session:
+    """Open an application-role session outside the request cycle.
+
+    Same laziness and pooling rules as ``get_db``; the caller closes it.
+    """
+    return open_owner_session(settings, url=settings.database_url)
+
+
+def open_owner_session(settings: Settings, *, url: str | None = None) -> Session:
+    """Open an administrative-role session (sweeps, scripts).
+
+    Administrative sweeps must see across tenants, so they run through the
+    administrative connection; per-tenant visibility still comes from binding the
+    tenant setting (docs/adr/ADR-004).
+    """
+    unpooled = settings.environment is Environment.LOCAL
+    return _factory(url or settings.owner_database_url, unpooled)()

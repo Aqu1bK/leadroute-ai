@@ -23,6 +23,9 @@ dependencies = [
     # The crypto extra brings EdDSA/Ed25519 support.
     "pyjwt[crypto]~=2.15.1",
     "structlog~=26.1.0",
+    # HTTP client for the enrichment providers (P6-1: moved from the dev group —
+    # provider calls happen at runtime).
+    "httpx~=0.29.0",
     "openai~=3.74.1",
     "langgraph~=1.3.5",
     "deepeval~=4.3.7",
@@ -32,7 +35,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest~=9.2.0",
-    "httpx~=0.29.0",
     "ruff~=0.17.8",
     "mypy~=2.5.0",
 ]
