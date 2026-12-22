@@ -22,23 +22,19 @@ jobs:
     # The platform default is 360 minutes; this job needs about two.
     timeout-minutes: 10
 
+    services:
+      postgres:
+        image: postgres:16
+        # A throwaway password: this database exists only inside the job.
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
-      - name: Start postgres
-        # A plain container on the default bridge (IPv4), not a service container:
-        # on this runner pool GitHub places service containers on an IPv6-only
-        # network (the startup log shows postgres binding only `::`, and Docker
-        # rejects the net.ipv6.bindv6only sysctl that would change it), so the host
-        # port mapping refused connections mid-job (runs #10-#15, 2026-12-21/22).
-        # The readiness wait replaces the service health check.
-        run: |
-          docker run -d --name leadroute-pg-ci             -e POSTGRES_PASSWORD=postgres             -p 127.0.0.1:5432:5432             postgres:16
-          for i in $(seq 1 30); do
-            if docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres; then break; fi
-            sleep 1
-          done
-          docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres
-
-
       - name: Check out the repository
         # Actions are pinned to a full commit SHA; the comment names the release it belongs to.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,18 +80,20 @@ jobs:
         run: uv run --locked pytest
 
       - name: Diagnose postgres (always)
-        # On green runs this proves the server never restarted; on red runs the
-        # log tail names the cause of any refusal. Runs BEFORE the container is
-        # removed.
+        # Reports the app role's existence and the last thirty log lines as
+        # annotations: runs #14-#16 failed on the ROLE's lifecycle (the eager
+        # session connected before the schema fixture created the role), not the
+        # network. The public API exposes annotations; job logs need admin rights.
         if: always()
         run: |
-          echo "::error::probe start $(date -u +%H:%M:%SZ)"
-          docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres 2>&1 | while IFS= read -r line; do echo "::error::pg_isready: $line"; done
-          docker logs --tail 30 leadroute-pg-ci 2>&1 | grep -viE "password" | while IFS= read -r line; do echo "::error::pg-log: $line"; done
-
-      - name: Stop postgres
-        if: always()
-        run: docker rm -f leadroute-pg-ci
+          CID=$(docker ps -q --filter ancestor=postgres:16 | head -n1)
+          if [ -n "$CID" ]; then
+            ROLE=$(docker exec "$CID" psql -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
+            echo "::error::leadroute_app role: $ROLE"
+            docker logs --tail 30 "$CID" 2>&1 | grep -viE "password" | while IFS= read -r line; do
+              echo "::error::pg-log: $line"
+            done
+          fi
 
       - name: Surface failing tests
         # The runner's log needs admin rights to download; this repeats the run's
