@@ -91,3 +91,22 @@ jobs:
           uv run --locked pytest -q --tb=no 2>&1 | grep -E "^(FAILED|ERROR)" | while read -r line; do
             echo "::error::$line"
           done
+
+      - name: Diagnose the postgres service on failure
+        # Same visibility constraint: report the service container's state, an
+        # in-container readiness probe, and the tail of its log as annotations.
+        if: failure()
+        run: |
+          CID=$(docker ps -q --filter name=postgres | head -n1)
+          echo "::error::container: ${CID:-not running} $(docker ps --filter name=postgres --format '{{.Status}}' | head -n1)"
+          if [ -n "$CID" ]; then
+            READY=$(docker exec "$CID" pg_isready -h 127.0.0.1 -U postgres 2>&1 | tail -n1)
+            echo "::error::pg_isready (in container): $READY"
+            docker logs --tail 12 "$CID" 2>&1 | tail -n 12 | while IFS= read -r line; do
+              echo "::error::pg-log: $line"
+            done
+          else
+            (echo > /dev/tcp/127.0.0.1/5432) 2>&1 | head -n1 | while IFS= read -r line; do
+              echo "::error::host port 5432: $line"
+            done
+          fi
