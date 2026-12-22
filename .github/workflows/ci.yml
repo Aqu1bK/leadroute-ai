@@ -83,6 +83,16 @@ jobs:
         working-directory: apps/api
         run: uv run --locked pytest
 
+      - name: Diagnose postgres (always)
+        # On green runs this proves the server never restarted; on red runs the
+        # log tail names the cause of any refusal. Runs BEFORE the container is
+        # removed.
+        if: always()
+        run: |
+          echo "::error::probe start $(date -u +%H:%M:%SZ)"
+          docker exec leadroute-pg-ci pg_isready -h 127.0.0.1 -U postgres 2>&1 | while IFS= read -r line; do echo "::error::pg_isready: $line"; done
+          docker logs --tail 30 leadroute-pg-ci 2>&1 | grep -viE "password" | while IFS= read -r line; do echo "::error::pg-log: $line"; done
+
       - name: Stop postgres
         if: always()
         run: docker rm -f leadroute-pg-ci
@@ -97,21 +107,4 @@ jobs:
             echo "::error::$line"
           done
 
-      - name: Diagnose the postgres service on failure
-        # Same visibility constraint: report the service container's state, an
-        # in-container readiness probe, and the tail of its log as annotations.
-        if: failure()
-        run: |
-          CID=$(docker ps -q --filter name=leadroute-pg-ci | head -n1)
-          echo "::error::container: ${CID:-not running} $(docker ps --filter name=leadroute-pg-ci --format '{{.Status}}' | head -n1)"
-          if [ -n "$CID" ]; then
-            READY=$(docker exec "$CID" pg_isready -h 127.0.0.1 -U postgres 2>&1 | tail -n1)
-            echo "::error::pg_isready (in container): $READY"
-            docker logs --tail 12 "$CID" 2>&1 | tail -n 12 | while IFS= read -r line; do
-              echo "::error::pg-log: $line"
-            done
-          else
-            (echo > /dev/tcp/127.0.0.1/5432) 2>&1 | head -n1 | while IFS= read -r line; do
-              echo "::error::host port 5432: $line"
-            done
-          fi
+
