@@ -38,19 +38,27 @@ def get_db(
     The local environment runs unpooled: a schema or role rebuild mid-development
     would otherwise strand pooled connections (see ``create_database_engine``).
 
-    The connection is acquired eagerly, with one retry: a service container that
-    restarts between health check and test refuses its first connection, and one
-    transient refusal must not fail an otherwise valid request (observed on CI,
-    run #14, 2026-12-21 — "connection refused", once, mid-suite).
+    The connection is acquired eagerly, with a short retry ladder: a service
+    container can refuse connections for a few seconds mid-suite (observed on CI,
+    runs #10–#15, 2026-12-21 — "connection refused" on scattered requests while the
+    identical suite passed locally, and again when re-run). Attempts: 0.5 s, 1 s,
+    2 s backoff; a refusal that outlasts the ladder is real and surfaces as a 500.
     """
     unpooled = settings.environment is Environment.LOCAL
     session = _factory(settings.database_url, unpooled)()
     try:
-        try:
-            session.connection()
-        except OperationalError:
-            time.sleep(1.0)
-            session.connection()
+        last_error: OperationalError | None = None
+        for delay in (0.0, 0.5, 1.0, 2.0):
+            if delay:
+                time.sleep(delay)
+            try:
+                session.connection()
+                last_error = None
+                break
+            except OperationalError as connect_error:
+                last_error = connect_error
+        if last_error is not None:
+            raise last_error
         yield session
     finally:
         session.close()
