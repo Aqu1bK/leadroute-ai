@@ -31,15 +31,15 @@ jobs:
         # The runner waits for a container's health check before it starts the job's steps, and
         # treats a container without one as ready at once. The image starts a temporary server
         # that listens only on the Unix socket while it initialises, so the check uses TCP.
+        # On some runner allocations postgres binds only the IPv6 socket; without
+        # the sysctl the host port mapping (which dials the container over IPv4)
+        # refuses connections mid-job. Verified via the failure diagnostics
+        # (2026-12-22): the startup log showed "listening on IPv6" and no IPv4.
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-          # On some runner allocations postgres binds only the IPv6 socket; without
-          # this sysctl the host port mapping (which dials the container over IPv4)
-          # refuses connections mid-job. Verified via the failure diagnostics
-          # (2026-12-22): the startup log showed "listening on IPv6" and no IPv4.
           --sysctl net.ipv6.bindv6only=0
 
     steps:
