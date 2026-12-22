@@ -22,6 +22,18 @@ jobs:
     # The platform default is 360 minutes; this job needs about two.
     timeout-minutes: 10
 
+    # The job runs in a container joined to the service network, so the tests reach
+    # postgres as the hostname `postgres:5432` — the runner-side localhost port
+    # mapping refused connections intermittently on this runner pool (runs
+    # #10-#22, 2026-12-21/22; see the phase record). git is installed first
+    # because the checkout action needs it inside the container.
+    container:
+      image: python:3.12-bookworm
+
+    env:
+      DATABASE_URL: postgresql+psycopg://leadroute_app:leadroute@postgres:5432/postgres
+      OWNER_DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/postgres
+
     services:
       postgres:
         image: postgres:16
@@ -35,6 +47,9 @@ jobs:
           --health-retries 5
 
     steps:
+      - name: Install git and the postgres client
+        run: apt-get update -qq && apt-get install -y -qq git postgresql-client
+
       - name: Check out the repository
         # Actions are pinned to a full commit SHA; the comment names the release it belongs to.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,20 +95,16 @@ jobs:
         run: uv run --locked pytest
 
       - name: Diagnose postgres (always)
-        # Reports the app role's existence and the last thirty log lines as
+        # Reports the app role's existence and the server's readiness as
         # annotations: runs #14-#16 failed on the ROLE's lifecycle (the eager
-        # session connected before the schema fixture created the role), not the
-        # network. The public API exposes annotations; job logs need admin rights.
+        # session connected before the schema fixture created the role), and the
+        # localhost port mapping failed intermittently on the host side.
         if: always()
         run: |
-          CID=$(docker ps -q --filter ancestor=postgres:16 | head -n1)
-          if [ -n "$CID" ]; then
-            ROLE=$(docker exec "$CID" psql -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
-            echo "::error::leadroute_app role: $ROLE"
-            docker logs --tail 30 "$CID" 2>&1 | grep -viE "password" | while IFS= read -r line; do
-              echo "::error::pg-log: $line"
-            done
-          fi
+          ROLE=$(psql -h postgres -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
+          echo "::error::leadroute_app role: $ROLE"
+          READY=$(pg_isready -h postgres -p 5432 -U postgres 2>&1 | tail -n1)
+          echo "::error::pg_isready: $READY"
 
       - name: Surface failing tests
         # The runner's log needs admin rights to download; this repeats the run's
