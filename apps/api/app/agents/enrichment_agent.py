@@ -20,7 +20,10 @@ class WaterfallState(TypedDict):
     """The waterfall's working state, threaded through every node."""
 
     lead: LeadFields
-    attempts: Annotated[list[str], lambda attempts, update: update]
+    # Append, not replace: every attempted provider must reach persistence and the
+    # credits log — a replaced list kept only the last provider's name, losing the
+    # misses (and the credits they spent).
+    attempts: Annotated[list[str], lambda attempts, update: list(attempts) + update]
     outcome: ProviderOutcome | None
 
 

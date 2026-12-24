@@ -78,3 +78,17 @@ def test_all_providers_miss_terminal_state_no_crash() -> None:
     state = graph.invoke({"lead": _lead_fields(), "attempts": [], "outcome": None})
     assert state["outcome"] is None
     assert [f.calls for f in fakes] == [1, 1, 1]
+
+
+def test_attempts_accumulate_across_misses() -> None:
+    """The attempts reducer appends (regression: a replace reducer kept only the
+    last provider's name, so the earlier misses never reached persistence or the
+    credits log)."""
+    fakes = [
+        FakeProvider("apollo", None),
+        FakeProvider("hunter", None),
+        FakeProvider("tavily", None),
+    ]
+    graph = build_enrichment_graph(fakes)
+    state = graph.invoke({"lead": _lead_fields(), "attempts": [], "outcome": None})
+    assert state["attempts"] == ["apollo", "hunter", "tavily"]

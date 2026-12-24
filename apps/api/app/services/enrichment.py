@@ -6,7 +6,7 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.agents.enrichment_agent import build_enrichment_graph
-from app.db.models import Lead
+from app.db.models import Lead, LeadStatus
 from app.providers.base import EnrichmentProvider
 from app.repositories.enrichments import EnrichmentsRepository
 from app.security.tenant_isolation import set_current_tenant
@@ -30,7 +30,7 @@ def run_enrichment(
     if lead is None:
         raise LookupError(f"lead {lead_id} not found in tenant {tenant_id}")
 
-    lead.status = "enriching"
+    lead.status = LeadStatus.ENRICHING
     session.commit()
 
     graph = build_enrichment_graph(providers)
@@ -52,10 +52,14 @@ def run_enrichment(
     outcome = state.get("outcome")
 
     repository = EnrichmentsRepository(session)
+    by_name = {provider.name: provider for provider in providers}
     for name in state.get("attempts", []):
         attempted = (
             outcome if outcome is not None and outcome.provider == name else None
         )
+        # Credits come from the provider's own last-call count, not the outcome: a
+        # miss has no outcome, but the call it made still spent credits.
+        credits_spent = by_name[name].credits_spent_last_call()
         # P6-3 (amended): the provider's raw score, scale and score-kind are
         # persisted inside `data` beside the derived confidence — the scales are
         # not comparable and must never be merged.
@@ -63,6 +67,7 @@ def run_enrichment(
         if attempted is not None:
             payload["raw_score"] = attempted.raw_score
             payload["score_kind"] = attempted.score_kind
+        payload["credits_spent"] = credits_spent
         repository.create(
             tenant_id=tenant_id,
             lead_id=lead.id,
@@ -77,11 +82,13 @@ def run_enrichment(
             "enrichment credits",
             provider=name,
             lead_id=str(lead.id),
-            credits_spent=attempted.credits_spent if attempted is not None else 0,
+            credits_spent=credits_spent,
         )
 
     lead.status = (
-        "enriched" if outcome is not None and outcome.usable else "enrichment_failed"
+        LeadStatus.ENRICHED
+        if outcome is not None and outcome.usable
+        else LeadStatus.ENRICHMENT_FAILED
     )
     session.commit()
     logger.info(
@@ -90,4 +97,4 @@ def run_enrichment(
         provider=outcome.provider if outcome is not None else None,
         status=str(lead.status),
     )
-    return lead.status
+    return str(lead.status)

@@ -32,6 +32,18 @@ class _StubProvider:
         return self.credits
 
 
+class _MissSpender:
+    """A provider that misses but still spent one credit on the call."""
+
+    name = "apollo"
+
+    def enrich(self, lead: LeadFields) -> None:
+        return None
+
+    def credits_spent_last_call(self) -> int:
+        return 1
+
+
 def _run(
     session: Session, tenant_id: UUID, lead_id: UUID, outcome: ProviderOutcome
 ) -> str:
@@ -101,3 +113,39 @@ def test_tavily_relevance_keeps_confidence_null(
     assert row.data["score_kind"] == "search_relevance"
     assert row.confidence is None  # relevance is not correctness
     assert row.data["results"][0]["score"] == 0.42
+
+
+def test_every_attempt_persists_a_row_with_its_credits(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """Regression for the replaced-attempts list: a miss must persist its own
+    ``no_usable_data`` row and its credits — the walk's history, not just the
+    last provider's."""
+    outcome = ProviderOutcome(
+        provider="hunter",
+        usable=True,
+        data={"email_finder": {"email": "jane@acme.test"}},
+        confidence=0.9,
+        raw_score="90",
+        score_kind="email_correctness",
+        credits_spent=1,
+    )
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        status = run_enrichment(
+            session,
+            [_MissSpender(), _StubProvider(outcome)],
+            tenant_id=isolated_tenants.tenant_b_id,
+            lead_id=isolated_tenants.lead_b_id,
+        )
+        assert status == "enriched"
+        rows = session.scalars(
+            select(Enrichment)
+            .where(Enrichment.lead_id == isolated_tenants.lead_b_id)
+            .order_by(Enrichment.provider)
+        ).all()
+    assert [row.provider for row in rows] == ["apollo", "hunter"]
+    assert rows[0].status == "no_usable_data"
+    assert rows[0].data["credits_spent"] == 1  # the miss still spent a credit
+    assert rows[1].status == "succeeded"
+    assert rows[1].data["credits_spent"] == 1

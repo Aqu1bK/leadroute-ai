@@ -23,10 +23,15 @@ class LeadStatus(StrEnum):
     """Where a lead stands in the pipeline. Extended by later phases.
 
     ``RECEIVED`` is the intake status the product contract mandates (FR-1: the lead is
-    "stored with status `received`" and nothing enriches inline).
+    "stored with status `received`" and nothing enriches inline). Phase 6 added the
+    enrichment states: ``ENRICHING`` (a run holds the lead), ``ENRICHED`` and
+    ``ENRICHMENT_FAILED`` (terminal).
     """
 
     RECEIVED = "received"
+    ENRICHING = "enriching"
+    ENRICHED = "enriched"
+    ENRICHMENT_FAILED = "enrichment_failed"
 
 
 class Lead(TimestampMixin, Base):
