@@ -77,10 +77,13 @@ jobs:
       - name: Lint
         # `scripts/` is linted from the same lockfile environment so the demo seed cannot
         # escape the gate (decision A26, 2026-12-21). Its mypy check is deferred.
+        # `--output-format github` emits ::error annotations, so a red Lint step is
+        # readable in the UI without the job logs (decision E, 2026-12-24 — the
+        # "Surface failing tests" step only parses pytest output).
         working-directory: apps/api
         run: |
-          uv run --locked ruff check .
-          uv run --locked ruff check ../../scripts
+          uv run --locked ruff check . --output-format github
+          uv run --locked ruff check ../../scripts --output-format github
 
       - name: Check formatting
         working-directory: apps/api
