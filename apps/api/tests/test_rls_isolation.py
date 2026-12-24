@@ -10,7 +10,7 @@ the backstop.
 
 import pytest
 import sqlalchemy as sa
-from app.db.models import Lead, Role, Tenant
+from app.db.models import Enrichment, Lead, Role, Tenant
 from app.security.tenant_isolation import set_current_tenant
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -105,5 +105,46 @@ def test_dedup_key_rejects_duplicates_within_a_tenant(
     )
     app_session.add(duplicate)
     with pytest.raises(sa.exc.IntegrityError):
+        app_session.flush()
+    app_session.rollback()
+
+
+def test_tenant_setting_survives_commits(
+    app_session: Session, isolated_tenants
+) -> None:
+    """The after_begin hook re-applies the binding on every new transaction: bind
+    once, commit twice, and the next write still passes row-level security as the
+    application role. This used to require a manual re-bind at each commit site —
+    run_enrichment forgot one and silently violated RLS (2026-12-24)."""
+    set_current_tenant(app_session, isolated_tenants.tenant_a_id)
+    app_session.commit()
+    app_session.commit()  # nothing pending; a fresh transaction either way
+    stamp = Enrichment(
+        tenant_id=isolated_tenants.tenant_a_id,
+        lead_id=isolated_tenants.lead_a_id,
+        provider="rls-hook-check",
+        status="no_usable_data",
+        data={"attempts": [{"status": "no_usable_data", "credits_spent": 0}]},
+    )
+    app_session.add(stamp)
+    app_session.flush()  # WITH CHECK passes: the setting was re-applied
+    app_session.rollback()  # the fixture's tenant delete cascades the row too
+
+
+def test_cross_tenant_write_after_commits_is_still_rejected(
+    app_session: Session, isolated_tenants
+) -> None:
+    """The hook re-applies tenant A after commits — it must not weaken the
+    WITH CHECK: a row stamped with B's ids still violates the policy."""
+    set_current_tenant(app_session, isolated_tenants.tenant_a_id)
+    app_session.commit()
+    forged = Enrichment(
+        tenant_id=isolated_tenants.tenant_b_id,
+        lead_id=isolated_tenants.lead_b_id,
+        provider="rls-forged",
+        status="no_usable_data",
+    )
+    app_session.add(forged)
+    with pytest.raises(sa.exc.ProgrammingError):
         app_session.flush()
     app_session.rollback()

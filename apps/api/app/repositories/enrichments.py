@@ -6,18 +6,45 @@ explicit that a retry re-runs the node from the start and does not make
 external side effects happen exactly once — so the database, not the
 application, decides that one provider is attempted once per lead, and a write
 that races a retry updates the row instead of duplicating it.
+
+One row per provider means a second attempt must not erase the first (the
+2026-12-24 follow-up): the upsert merges ``data`` server-side —
+``credits_spent`` accumulates into a total and each attempt appends a record to
+``data['attempts']`` — so an error-then-success sequence keeps its cost and its
+history. ``status``/``confidence``/``error`` are latest-wins: a succeeded row
+shows success; what happened before lives in the history. The merge runs in one
+statement because two runs for the same lead can race (the sweeper re-drives
+the event), and the database decides — read-then-write would not.
 """
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Integer, cast, func, select, text
+from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db.models import Enrichment
 
-# Mutable columns an upsert updates; the natural-key columns never change.
-_MUTABLE = ("status", "confidence", "data", "error")
+
+def _merged_data(statement: Insert) -> object:
+    """The ``data`` merge for the conflict branch: everything from the new
+    payload, except ``credits_spent`` (summed) and ``attempts`` (appended).
+    Pure SQL — the whole upsert stays one atomic statement."""
+    old_data = Enrichment.data
+    new_data = statement.excluded["data"]
+    base = old_data.op("||")(new_data)
+    return base.op("||")(
+        func.jsonb_build_object(
+            "credits_spent",
+            func.coalesce(cast(old_data.op("->>")("credits_spent"), Integer), 0)
+            + func.coalesce(cast(new_data.op("->>")("credits_spent"), Integer), 0),
+            "attempts",
+            func.coalesce(old_data.op("->")("attempts"), text("'[]'::jsonb")).op("||")(
+                func.coalesce(new_data.op("->")("attempts"), text("'[]'::jsonb"))
+            ),
+        )
+    )
 
 
 class EnrichmentsRepository:
@@ -27,12 +54,17 @@ class EnrichmentsRepository:
         self._session = session
 
     def upsert(self, **fields: object) -> None:
-        """Insert the attempt row, or update it if this provider already has
-        one for the lead (the natural key's conflict target)."""
+        """Insert the attempt row, or merge into the row this provider already
+        has for the lead (the natural key's conflict target)."""
         statement = pg_insert(Enrichment).values(**fields)
         statement = statement.on_conflict_do_update(
             index_elements=["tenant_id", "lead_id", "provider"],
-            set_={column: statement.excluded[column] for column in _MUTABLE},
+            set_={
+                "status": statement.excluded["status"],
+                "confidence": statement.excluded["confidence"],
+                "error": statement.excluded["error"],
+                "data": _merged_data(statement),
+            },
         )
         self._session.execute(statement)
         self._session.flush()

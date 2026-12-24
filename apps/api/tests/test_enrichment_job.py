@@ -170,3 +170,63 @@ def test_retry_never_re_bills_a_completed_provider(
     assert len(apollo_rows) == 1  # one attempt row, not one per run
     assert apollo_rows[0].status == "no_usable_data"
     assert apollo_rows[0].data["credits_spent"] == 1
+
+
+def test_error_then_success_accumulates_cost_and_keeps_history(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """The 2026-12-24 follow-up: a second attempt must not erase the first.
+    An error stamp followed by a successful run keeps the accumulated cost and
+    the whole history in the single natural-key row."""
+    from app.config import get_settings
+    from app.services.enrichment import run_enrichment
+    from app.workers.functions.enrichment import stamp_enrichment_failure
+
+    stamp_enrichment_failure(
+        get_settings(),
+        isolated_tenants.tenant_a_id,
+        isolated_tenants.lead_a_id,
+        _apollo_error(500),
+        retryable=True,
+    )
+
+    class _ApolloSuccess:
+        name = "apollo"
+
+        def enrich(self, lead: LeadFields) -> ProviderOutcome:
+            return ProviderOutcome(
+                provider="apollo",
+                usable=True,
+                data={"person": {"email": "j@acme.test"}},
+                confidence=1.0,
+                raw_score="high",
+                score_kind="match_confidence",
+                credits_spent=1,
+            )
+
+        def credits_spent_last_call(self) -> int:
+            return 1
+
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        status = run_enrichment(
+            session,
+            [_ApolloSuccess()],
+            tenant_id=isolated_tenants.tenant_a_id,
+            lead_id=isolated_tenants.lead_a_id,
+        )
+        assert status == "enriched"
+        row = session.scalars(
+            select(Enrichment).where(
+                Enrichment.lead_id == isolated_tenants.lead_a_id,
+                Enrichment.provider == "apollo",
+            )
+        ).one()
+    assert row.status == "succeeded"  # latest wins
+    assert row.error is None  # the column clears; the history keeps the reason
+    assert row.data["credits_spent"] == 1  # 0 (the failed call) + 1 (this one)
+    attempts = row.data["attempts"]
+    assert len(attempts) == 2
+    assert attempts[0]["status"] == "error"
+    assert "HTTPStatusError" in attempts[0]["error"]  # the first attempt's reason
+    assert attempts[1]["status"] == "succeeded"

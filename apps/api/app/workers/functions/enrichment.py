@@ -13,6 +13,7 @@ covers stale ``enriching`` leads (it re-drives them the same way it re-drives
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -82,7 +83,20 @@ def stamp_enrichment_failure(
             status="error",
             error=f"{type(exc).__name__}: {exc}",
             confidence=None,
-            data={"retryable": retryable},
+            data={
+                "retryable": retryable,
+                # History record: if a later run succeeds, the upsert's merge
+                # keeps this attempt — its cost (0; providers bill only
+                # completed matches) and its reason — in data['attempts'].
+                "attempts": [
+                    {
+                        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                        "status": "error",
+                        "credits_spent": 0,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                ],
+            },
         )
         session.commit()
     logger.info(

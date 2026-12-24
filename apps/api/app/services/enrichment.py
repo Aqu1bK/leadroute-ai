@@ -8,6 +8,7 @@ the lead is never called (or re-billed) again, and rows are upserted on the
 natural key so a racing retry updates instead of duplicating.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 import structlog
@@ -43,14 +44,13 @@ def run_enrichment(
         raise LookupError(f"lead {lead_id} not found in tenant {tenant_id}")
 
     lead.status = LeadStatus.ENRICHING
+    # The commit ends the transaction and with it the tenant GUC (is_local=true
+    # is per-transaction by design — pooled connections must not carry tenants).
+    # The after_begin hook in app.security.tenant_isolation re-applies the
+    # binding on the next transaction automatically; this service once lost it
+    # here and violated RLS on the application role (invisible in owner-run
+    # tests, which BYPASSRLS — the D-4 lesson, again).
     session.commit()
-    # The commit ended the transaction, and with it the tenant GUC —
-    # set_config(is_local=true) is per-transaction by design (ADR-004, pooled
-    # connections must not carry tenants). Re-bind before every statement that
-    # follows: without this, the provider reads and the attempt upserts violate
-    # row-level security on the application role (invisible in owner-run tests,
-    # which BYPASSRLS — the D-4 lesson, again).
-    set_current_tenant(session, tenant_id)
 
     repository = EnrichmentsRepository(session)
     attempted = repository.attempted_providers(tenant_id, lead.id)
@@ -72,6 +72,17 @@ def run_enrichment(
             payload["raw_score"] = outcome.raw_score
             payload["score_kind"] = outcome.score_kind
         payload["credits_spent"] = credits_spent
+        # The upsert merges this element into data['attempts'] — the row keeps
+        # every attempt's cost and outcome, not just the latest.
+        payload["attempts"] = [
+            {
+                "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "status": "succeeded"
+                if outcome is not None and outcome.usable
+                else "no_usable_data",
+                "credits_spent": credits_spent,
+            }
+        ]
         repository.upsert(
             tenant_id=tenant_id,
             lead_id=lead.id,
@@ -84,10 +95,9 @@ def run_enrichment(
         )
         # Commit now, not with the run: a later node's exception unwinds the
         # session and would roll the attempt back — the lead paid for it, so it
-        # must survive (and the commit ends the transaction, so the next node's
-        # writes need the GUC re-bound).
+        # must survive. (The tenant GUC survives commits on its own: the
+        # after_begin hook re-applies it.)
         session.commit()
-        set_current_tenant(session, tenant_id)
         logger.info(
             "enrichment credits",
             provider=provider.name,

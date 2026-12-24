@@ -9,6 +9,7 @@ one number.
 from uuid import UUID
 
 from app.db.models import Enrichment
+from app.repositories.enrichments import EnrichmentsRepository
 from app.schemas.enrichment import LeadFields, ProviderOutcome
 from app.services.enrichment import run_enrichment
 from sqlalchemy import select
@@ -149,3 +150,42 @@ def test_every_attempt_persists_a_row_with_its_credits(
     assert rows[0].data["credits_spent"] == 1  # the miss still spent a credit
     assert rows[1].status == "succeeded"
     assert rows[1].data["credits_spent"] == 1
+
+
+def test_upsert_sums_the_cost_and_appends_history(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """The upsert merge: writing the same provider twice for one lead sums
+    ``credits_spent`` and appends each attempt's record to ``data['attempts']``
+    — one row per provider, full history inside it. (A second ``run_enrichment``
+    would skip an already-attempted provider — the merge serves the writers that
+    do land twice: the failure stamp, then the later run.)"""
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        repository = EnrichmentsRepository(session)
+        repository.upsert(
+            tenant_id=isolated_tenants.tenant_a_id,
+            lead_id=isolated_tenants.lead_a_id,
+            provider="apollo",
+            status="no_usable_data",
+            confidence=None,
+            data={"credits_spent": 1, "attempts": [{"status": "no_usable_data"}]},
+        )
+        repository.upsert(
+            tenant_id=isolated_tenants.tenant_a_id,
+            lead_id=isolated_tenants.lead_a_id,
+            provider="apollo",
+            status="no_usable_data",
+            confidence=None,
+            data={"credits_spent": 1, "attempts": [{"status": "no_usable_data"}]},
+        )
+        row = session.scalars(
+            select(Enrichment).where(
+                Enrichment.lead_id == isolated_tenants.lead_a_id,
+                Enrichment.provider == "apollo",
+            )
+        ).one()
+        data = dict(row.data)
+        session.rollback()  # the fixture's tenant delete cascades the row too
+    assert data["credits_spent"] == 2  # summed, not replaced
+    assert len(data["attempts"]) == 2
