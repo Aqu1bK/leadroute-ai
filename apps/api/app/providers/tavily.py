@@ -24,10 +24,8 @@ class TavilyProvider:
         self._api_key = settings.tavily_api_key
         self._search_depth = settings.tavily_search_depth
         self._credits_spent = 0
-        self._client = client or httpx.Client(
-            headers={"Authorization": f"Bearer {self._api_key}"},
-            timeout=15.0,
-        )
+        self._client = client or httpx.Client(timeout=15.0)
+        self._client.headers.update({"Authorization": f"Bearer {self._api_key}"})
 
     def credits_spent_last_call(self) -> int:
         return self._credits_spent

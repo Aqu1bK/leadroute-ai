@@ -95,11 +95,15 @@ jobs:
         run: uv run --locked pytest
 
       - name: Diagnose postgres (always)
-        # Reports the app role's existence and the server's readiness as
-        # annotations: runs #14-#16 failed on the ROLE's lifecycle (the eager
-        # session connected before the schema fixture created the role), and the
-        # localhost port mapping failed intermittently on the host side.
+        # PGPASSWORD is the throwaway job credential declared above (it guards a
+        # database that exists only inside this job) - never a real secret. A
+        # diagnostic that fails for its own reasons trains us to ignore
+        # annotations. Reports the app role's existence and the server's
+        # readiness: runs #14-#22 failed on the ROLE's lifecycle and the flaky
+        # localhost port mapping, not on code.
         if: always()
+        env:
+          PGPASSWORD: postgres
         run: |
           ROLE=$(psql -h postgres -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
           echo "::error::leadroute_app role: $ROLE"

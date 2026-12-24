@@ -31,11 +31,9 @@ class ApolloProvider:
         self._reveal_phone = settings.apollo_reveal_phone_number
         self._reveal_personal_emails = settings.apollo_reveal_personal_emails
         self._credits_spent = 0
-        self._client = client or httpx.Client(
-            base_url=_BASE_URL,
-            headers={"x-api-key": self._api_key, "Content-Type": "application/json"},
-            timeout=10.0,
-        )
+        headers = {"x-api-key": self._api_key, "Content-Type": "application/json"}
+        self._client = client or httpx.Client(base_url=_BASE_URL, timeout=10.0)
+        self._client.headers.update(headers)
 
     def credits_spent_last_call(self) -> int:
         return self._credits_spent

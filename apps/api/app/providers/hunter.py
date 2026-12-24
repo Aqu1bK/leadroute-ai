@@ -33,9 +33,8 @@ class HunterProvider:
         headers = {"X-API-KEY": self._api_key}
         if self._budget:
             headers["X-Credit-Budget"] = self._budget
-        self._client = client or httpx.Client(
-            base_url=_BASE_URL, headers=headers, timeout=10.0
-        )
+        self._client = client or httpx.Client(base_url=_BASE_URL, timeout=10.0)
+        self._client.headers.update(headers)
 
     def credits_spent_last_call(self) -> int:
         return self._credits_spent

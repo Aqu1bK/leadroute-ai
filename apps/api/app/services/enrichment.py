@@ -36,6 +36,8 @@ def run_enrichment(
     graph = build_enrichment_graph(providers)
     state = graph.invoke(
         {
+            "attempts": [],
+            "outcome": None,
             "lead": {
                 "lead_id": lead.id,
                 "tenant_id": lead.tenant_id,
@@ -44,7 +46,7 @@ def run_enrichment(
                 "company_name": lead.company_name,
                 "company_size": lead.company_size,
                 "source": lead.source,
-            }
+            },
         }
     )
     outcome = state.get("outcome")
@@ -54,6 +56,13 @@ def run_enrichment(
         attempted = (
             outcome if outcome is not None and outcome.provider == name else None
         )
+        # P6-3 (amended): the provider's raw score, scale and score-kind are
+        # persisted inside `data` beside the derived confidence — the scales are
+        # not comparable and must never be merged.
+        payload = dict(attempted.data) if attempted is not None else {}
+        if attempted is not None:
+            payload["raw_score"] = attempted.raw_score
+            payload["score_kind"] = attempted.score_kind
         repository.create(
             tenant_id=tenant_id,
             lead_id=lead.id,
@@ -62,7 +71,7 @@ def run_enrichment(
             if attempted is not None and attempted.usable
             else "no_usable_data",
             confidence=attempted.confidence if attempted is not None else None,
-            data=attempted.data if attempted is not None else {},
+            data=payload,
         )
         logger.info(
             "enrichment credits",
