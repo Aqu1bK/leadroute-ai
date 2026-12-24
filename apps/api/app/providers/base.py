@@ -2,6 +2,8 @@
 
 from typing import Protocol
 
+import httpx
+
 from app.schemas.enrichment import LeadFields, ProviderOutcome
 
 # Decision P6-3 (amended): provider scores mean different things. Each provider
@@ -12,9 +14,25 @@ CONFIDENCE_RULES: dict[str, str] = {
     "apollo": "high -> 1.0, medium -> 0.6, low -> 0.3, none/absent -> NULL",
     # Hunter's score is an email-correctness probability on a 0-100 scale.
     "hunter": "raw score (0-100) divided by 100",
-    # Tavily's score is search relevance, not correctness: not derivable.
-    "tavily": "relevance is not correctness -> confidence stays NULL",
+    # Tavily's score is search relevance, not correctness: not derivable. The NULL is
+    # deliberate — Phase 7's scoring must treat a NULL confidence as "unknown", never
+    # impute a number or blend relevance into correctness.
+    "tavily": "relevance is not correctness -> confidence stays NULL (deliberate; "
+    "Phase 7 scoring must handle NULL explicitly)",
 }
+
+
+def is_retryable_provider_error(exc: BaseException) -> bool:
+    """Classify a failed run for the E-2 amendment (2026-12-24): 4xx — a bad key or
+    bad request — is non-retryable (the next attempt would fail identically); 5xx,
+    timeouts and other transport errors are retryable (Inngest may retry); anything
+    else (a programming error) is non-retryable.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    if isinstance(exc, httpx.TransportError):  # includes TimeoutException
+        return True
+    return False
 
 
 class EnrichmentProvider(Protocol):

@@ -78,3 +78,45 @@ def test_sweep_is_bounded_to_max_leads(owner_engine, isolated_tenants) -> None:
         session.commit()
     assert len(re_driven) == 1  # the bound bit: 2 stale leads, 1 re-driven
     assert len(sent) == 1  # the send callback fired exactly once
+
+
+def test_stale_enriching_leads_are_re_driven(owner_engine, isolated_tenants) -> None:
+    """E-2 amendment: a lead stuck in ``enriching`` past the threshold is a dead
+    run (the process that could stamp it is gone) — the sweeper recovers it."""
+    sent: list[UUID] = []
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        session.execute(text("UPDATE leads SET status = 'enriching'"))
+        session.commit()
+        _age_all(session, hours=1.0)
+        re_driven = sweep_stale_received(
+            session,
+            now=datetime.now(UTC),
+            max_leads=25,
+            min_age_minutes=10,
+            send=lambda lead_id, tenant_id, key: sent.append(lead_id),
+        )
+        session.commit()
+    assert len(re_driven) == 2  # enriching is swept like received
+    assert len(sent) == 2
+
+
+def test_fresh_enriching_leads_are_never_re_driven(
+    owner_engine, isolated_tenants
+) -> None:
+    """E-2 amendment: a live run holds its lead in ``enriching`` for seconds —
+    the age threshold protects it from the sweeper."""
+    sent: list[UUID] = []
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        session.execute(text("UPDATE leads SET status = 'enriching'"))
+        session.commit()
+        sweep_stale_received(
+            session,
+            now=datetime.now(UTC),
+            max_leads=25,
+            min_age_minutes=10,
+            send=lambda lead_id, tenant_id, key: sent.append(lead_id),
+        )
+        session.commit()
+    assert sent == []

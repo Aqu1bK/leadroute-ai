@@ -10,6 +10,7 @@ import json
 import httpx
 from app.config import Settings
 from app.providers.apollo import ApolloProvider
+from app.providers.base import is_retryable_provider_error
 from app.providers.hunter import HunterProvider
 from app.providers.tavily import TavilyProvider
 from app.schemas.enrichment import LeadFields
@@ -100,7 +101,7 @@ def test_tavily_is_pinned_to_basic_depth() -> None:
         )
 
     provider = TavilyProvider(
-        _settings(tavily_api_key="tvly-k"), client=_mock(ApolloProvider, handler)
+        _settings(tavily_api_key="tvly-k"), client=_mock(TavilyProvider, handler)
     )
     outcome = provider.enrich(_lead())
     assert outcome is not None and outcome.usable
@@ -123,7 +124,7 @@ def test_hunter_provenance_keeps_the_raw_scale() -> None:
         )
 
     provider = HunterProvider(
-        _settings(hunter_api_key="k-hunter"), client=_mock(ApolloProvider, handler)
+        _settings(hunter_api_key="k-hunter"), client=_mock(HunterProvider, handler)
     )
     assert provider.account_has_balance() is True
     outcome = provider.enrich(_lead())
@@ -143,7 +144,38 @@ def test_hunter_budget_header_is_sent_when_configured() -> None:
 
     provider = HunterProvider(
         _settings(hunter_api_key="k", hunter_credit_budget="budget-7"),
-        client=_mock(ApolloProvider, handler),
+        client=_mock(HunterProvider, handler),
     )
     provider.account_has_balance()
     assert captured["budget"] == "budget-7"  # P6-7: a run cannot overspend
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://api.apollo.io/api/v1/people/match")
+    response = httpx.Response(code, request=request)
+    return httpx.HTTPStatusError(f"HTTP {code}", request=request, response=response)
+
+
+def test_4xx_provider_errors_are_never_retryable() -> None:
+    """E-2: a bad key or bad request would fail identically on retry."""
+    for code in (400, 401, 403, 422):
+        assert is_retryable_provider_error(_status_error(code)) is False
+
+
+def test_5xx_timeouts_and_transport_errors_are_retryable() -> None:
+    """E-2: server-side and transport failures may succeed on a later attempt."""
+    assert is_retryable_provider_error(_status_error(500)) is True
+    assert is_retryable_provider_error(_status_error(503)) is True
+    request = httpx.Request("POST", "https://api.hunter.io/v2/email-finder")
+    assert (
+        is_retryable_provider_error(httpx.ConnectTimeout("boom", request=request))
+        is True
+    )
+    assert (
+        is_retryable_provider_error(httpx.ReadTimeout("boom", request=request)) is True
+    )
+
+
+def test_non_http_errors_are_not_retryable() -> None:
+    """A programming error would fail identically on retry: terminal, not retry."""
+    assert is_retryable_provider_error(KeyError("outcome")) is False

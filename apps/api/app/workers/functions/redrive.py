@@ -1,10 +1,12 @@
 """The bounded re-drive sweeper (ADR-009 item, user pre-decision 2026-12-22).
 
 Leads can sit in ``received`` forever when the Phase 5 delivery gap fires (the
-``lead/received`` send is at-most-once). This cron-triggered function re-drives
-them: it re-sends the event for stale leads, bounded to ``redrive_max_leads`` per
-fire, older than ``redrive_min_age_minutes`` so in-flight intake is never
-re-driven.
+``lead/received`` send is at-most-once), and in ``enriching`` when the worker
+crashed mid-run — a dead process writes no terminal stamp, so the enrichment
+function's error handling cannot save it (the E-2 amendment, 2026-12-24). This
+cron-triggered function re-drives both: it re-sends the event for stale leads,
+bounded to ``redrive_max_leads`` per fire, older than ``redrive_min_age_minutes``
+so in-flight work is never re-driven.
 
 Cron functions receive no lead event — the trigger is a scheduled tick — so the
 sweeper queries the database itself and re-emits the events through the same
@@ -29,6 +31,10 @@ from app.workers.inngest import inngest_client, queue_lead_received
 
 logger = structlog.get_logger(__name__)
 
+# The statuses a lead can be left stuck in. ``enriching`` is a hold, not a
+# terminal state — a lead sitting there past the age threshold is a dead run.
+SWEPT_STATUSES = (LeadStatus.RECEIVED, LeadStatus.ENRICHING)
+
 
 def sweep_stale_received(
     session: Session,
@@ -38,7 +44,8 @@ def sweep_stale_received(
     min_age_minutes: int,
     send: Callable[[UUID, UUID, str | None], None],
 ) -> list[UUID]:
-    """Re-drive stale ``received`` leads; returns the ids re-driven.
+    """Re-drive stale ``received`` and ``enriching`` leads; returns the ids
+    re-driven.
 
     Cron functions receive no event argument (decision P6-6 addition): the tick
     is a clock, so the sweep takes its bounds and its send callback explicitly.
@@ -54,7 +61,7 @@ def sweep_stale_received(
         stale_ids = session.scalars(
             select(Lead.id).where(
                 Lead.tenant_id == tenant_id,
-                Lead.status == LeadStatus.RECEIVED,
+                Lead.status.in_(SWEPT_STATUSES),
                 Lead.updated_at < cutoff,
             )
         ).all()
