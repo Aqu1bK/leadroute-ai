@@ -42,10 +42,6 @@ def _lead_fields() -> LeadFields:
     )
 
 
-def _usable(name: str) -> ProviderOutcome:
-    return ProviderOutcome(provider=name, usable=True, data={"provider": name})
-
-
 def test_first_usable_result_stops_the_waterfall() -> None:
     apollo = FakeProvider("apollo", _usable("apollo"))
     hunter = FakeProvider("hunter", None)

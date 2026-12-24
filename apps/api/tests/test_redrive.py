@@ -52,7 +52,7 @@ def test_fresh_leads_are_never_re_driven(owner_engine, isolated_tenants) -> None
     sent: list[UUID] = []
     factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
     with factory() as session:
-        re_driven = sweep_stale_received(
+        sweep_stale_received(
             session,
             now=datetime.now(UTC),
             max_leads=25,
