@@ -17,7 +17,18 @@ from app.schemas.enrichment import LeadFields, ProviderOutcome
 
 
 class WaterfallState(TypedDict):
-    """The waterfall's working state, threaded through every node."""
+    """The waterfall's working state, threaded through every node.
+
+    ``attempts`` is **per-run** (entry blocker B3, 2026-12-24): it accumulates
+    across the providers of one ``graph.invoke`` — the run — and resets on the
+    next one, because ``run_enrichment`` initializes it to ``[]`` for every
+    invoke and an Inngest retry re-invokes from scratch (LangGraph's
+    fault-tolerance doc: "a retry re-runs the entire node function from the
+    start"; "graph writes from a failed attempt are discarded"). Within the run
+    the reducer appends — LangGraph's state doc warns that a merging reducer
+    must be cleared explicitly between attempts and provides ``Overwrite`` for
+    reset semantics; the explicit ``[]`` input is that reset.
+    """
 
     lead: LeadFields
     # Append, not replace: every attempted provider must reach persistence and the
@@ -29,12 +40,19 @@ class WaterfallState(TypedDict):
 
 def build_enrichment_graph(
     providers: Sequence[EnrichmentProvider],
+    on_attempt: Callable[[EnrichmentProvider, ProviderOutcome | None], None]
+    | None = None,
 ) -> Any:
     """Compile the waterfall over ``providers`` in the given order (FR-3).
 
     The conditional edge after each provider routes to the next one when no usable
     result exists yet, and to END when one does — "stopping at the first provider
     that returns usable data".
+
+    ``on_attempt`` (entry blocker B1) is called the moment a provider's call
+    returns — before the next node can raise — so a billed attempt is persisted
+    immediately and a retry can never re-run it. Without it (the pure flow
+    tests) the nodes only thread state.
     """
     graph = StateGraph(WaterfallState)
 
@@ -45,6 +63,8 @@ def build_enrichment_graph(
             if state["outcome"] is not None:
                 return {}  # A previous provider already produced a usable result.
             outcome = provider.enrich(state["lead"])
+            if on_attempt is not None:
+                on_attempt(provider, outcome)
             update: dict[str, Any] = {"attempts": [provider.name]}
             if outcome is not None:
                 update["outcome"] = outcome

@@ -1,4 +1,12 @@
-"""Enrichment services: run the waterfall, persist attempts, move the lead (FR-4)."""
+"""Enrichment services: run the waterfall, persist attempts, move the lead (FR-4).
+
+Idempotency (Phase 7 entry blocker B1): a retry re-runs the whole waterfall —
+LangGraph's fault-tolerance doc: "a retry re-runs the entire node function from
+the start" and side effects "outside that boundary" must be made idempotent by
+application code. Here that means a provider with a completed attempt row for
+the lead is never called (or re-billed) again, and rows are upserted on the
+natural key so a racing retry updates instead of duplicating.
+"""
 
 from uuid import UUID
 
@@ -9,6 +17,7 @@ from app.agents.enrichment_agent import build_enrichment_graph
 from app.db.models import Lead, LeadStatus
 from app.providers.base import EnrichmentProvider
 from app.repositories.enrichments import EnrichmentsRepository
+from app.schemas.enrichment import ProviderOutcome
 from app.security.tenant_isolation import set_current_tenant
 
 logger = structlog.get_logger(__name__)
@@ -24,6 +33,9 @@ def run_enrichment(
 
     The tenant is bound first (ADR-004), so the lead read and the enrichment rows
     are tenant-scoped by both the repository filter and row-level security.
+    Providers the lead has already been through (a completed row each) are
+    skipped: the retry re-runs the waterfall, but the paid calls are once per
+    lead (B1).
     """
     set_current_tenant(session, tenant_id)
     lead = session.get(Lead, lead_id)
@@ -32,62 +44,83 @@ def run_enrichment(
 
     lead.status = LeadStatus.ENRICHING
     session.commit()
-
-    graph = build_enrichment_graph(providers)
-    state = graph.invoke(
-        {
-            "attempts": [],
-            "outcome": None,
-            "lead": {
-                "lead_id": lead.id,
-                "tenant_id": lead.tenant_id,
-                "contact_name": lead.contact_name,
-                "contact_email": lead.contact_email,
-                "company_name": lead.company_name,
-                "company_size": lead.company_size,
-                "source": lead.source,
-            },
-        }
-    )
-    outcome = state.get("outcome")
+    # The commit ended the transaction, and with it the tenant GUC —
+    # set_config(is_local=true) is per-transaction by design (ADR-004, pooled
+    # connections must not carry tenants). Re-bind before every statement that
+    # follows: without this, the provider reads and the attempt upserts violate
+    # row-level security on the application role (invisible in owner-run tests,
+    # which BYPASSRLS — the D-4 lesson, again).
+    set_current_tenant(session, tenant_id)
 
     repository = EnrichmentsRepository(session)
-    by_name = {provider.name: provider for provider in providers}
-    for name in state.get("attempts", []):
-        attempted = (
-            outcome if outcome is not None and outcome.provider == name else None
-        )
+    attempted = repository.attempted_providers(tenant_id, lead.id)
+    remaining = [provider for provider in providers if provider.name not in attempted]
+
+    def record_attempt(
+        provider: EnrichmentProvider, outcome: ProviderOutcome | None
+    ) -> None:
+        """Persist one attempt the moment its call returns (B1): a later node's
+        exception must not lose the attempt the lead already paid for."""
         # Credits come from the provider's own last-call count, not the outcome: a
         # miss has no outcome, but the call it made still spent credits.
-        credits_spent = by_name[name].credits_spent_last_call()
+        credits_spent = provider.credits_spent_last_call()
         # P6-3 (amended): the provider's raw score, scale and score-kind are
         # persisted inside `data` beside the derived confidence — the scales are
         # not comparable and must never be merged.
-        payload = dict(attempted.data) if attempted is not None else {}
-        if attempted is not None:
-            payload["raw_score"] = attempted.raw_score
-            payload["score_kind"] = attempted.score_kind
+        payload = dict(outcome.data) if outcome is not None else {}
+        if outcome is not None:
+            payload["raw_score"] = outcome.raw_score
+            payload["score_kind"] = outcome.score_kind
         payload["credits_spent"] = credits_spent
-        repository.create(
+        repository.upsert(
             tenant_id=tenant_id,
             lead_id=lead.id,
-            provider=name,
+            provider=provider.name,
             status="succeeded"
-            if attempted is not None and attempted.usable
+            if outcome is not None and outcome.usable
             else "no_usable_data",
-            confidence=attempted.confidence if attempted is not None else None,
+            confidence=outcome.confidence if outcome is not None else None,
             data=payload,
         )
+        # Commit now, not with the run: a later node's exception unwinds the
+        # session and would roll the attempt back — the lead paid for it, so it
+        # must survive (and the commit ends the transaction, so the next node's
+        # writes need the GUC re-bound).
+        session.commit()
+        set_current_tenant(session, tenant_id)
         logger.info(
             "enrichment credits",
-            provider=name,
+            provider=provider.name,
             lead_id=str(lead.id),
             credits_spent=credits_spent,
         )
 
+    outcome = None
+    if remaining:
+        graph = build_enrichment_graph(remaining, on_attempt=record_attempt)
+        state = graph.invoke(
+            {
+                "attempts": [],
+                "outcome": None,
+                "lead": {
+                    "lead_id": lead.id,
+                    "tenant_id": lead.tenant_id,
+                    "contact_name": lead.contact_name,
+                    "contact_email": lead.contact_email,
+                    "company_name": lead.company_name,
+                    "company_size": lead.company_size,
+                    "source": lead.source,
+                },
+            }
+        )
+        outcome = state.get("outcome")
+
+    # A prior run's usable result counts even when this run's remaining providers
+    # all missed — the lead is enriched once any usable row exists.
     lead.status = (
         LeadStatus.ENRICHED
-        if outcome is not None and outcome.usable
+        if (outcome is not None and outcome.usable)
+        or repository.has_usable_result(tenant_id, lead.id)
         else LeadStatus.ENRICHMENT_FAILED
     )
     session.commit()
@@ -95,6 +128,7 @@ def run_enrichment(
         "enrichment finished",
         lead_id=str(lead.id),
         provider=outcome.provider if outcome is not None else None,
+        skipped=sorted(attempted),
         status=str(lead.status),
     )
     return str(lead.status)

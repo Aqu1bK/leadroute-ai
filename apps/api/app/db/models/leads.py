@@ -72,9 +72,24 @@ class Lead(TimestampMixin, Base):
 
 
 class Enrichment(TimestampMixin, Base):
-    """One enrichment attempt by one provider (Phase 6), kept per attempt."""
+    """One enrichment attempt by one provider (Phase 6), kept per attempt.
+
+    The natural key (tenant_id, lead_id, provider) is the paid-side-effect
+    idempotency guarantee (Phase 7 entry blocker B1): a retry re-runs the
+    waterfall from the start, so the database — not the application — decides
+    that one provider is attempted once per lead.
+    """
 
     __tablename__ = "enrichments"
+    __table_args__ = (
+        Index(
+            "uq_enrichments_tenant_lead_provider",
+            "tenant_id",
+            "lead_id",
+            "provider",
+            unique=True,
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(
         Uuid, primary_key=True, server_default=text("gen_random_uuid()")
