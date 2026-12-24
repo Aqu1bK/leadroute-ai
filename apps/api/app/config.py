@@ -90,10 +90,6 @@ class Settings(BaseSettings):
     # ADR-009 re-drive sweeper bounds (Phase 6 pre-decision).
     redrive_max_leads: int = 25
     redrive_min_age_minutes: int = 10
-    # E-2 amendment (2026-12-24): retryable provider failures (5xx, timeouts) are
-    # re-raised for Inngest to retry until this many attempts ran, then the lead is
-    # stamped terminal. 3 matches the Inngest dev server's default retry count.
-    enrichment_max_attempts: int = 3
 
     # ---- Intake (Phase 5) ----
     # Development fallback for tenants without their own webhook secret: unsigned

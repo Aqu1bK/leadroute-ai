@@ -1,6 +1,7 @@
-"""E-2 amendment tests (2026-12-24): a run that raises must end either in a
-terminal stamp on the lead or in a deliberate re-raise for Inngest to retry —
-never in an unstamped lead.
+"""E-2 amendment + entry-blocker tests (2026-12-24): a run that raises must end
+either in a terminal stamp on the lead or in a deliberate re-raise for Inngest
+to retry — never in an unstamped lead. A retry must not re-bill a provider the
+lead has already been through (B1: the natural key + the skip rule).
 
 The tests drive ``_enrichment_job`` directly with plain dicts and attempt
 numbers, so no Inngest context object is needed.
@@ -11,6 +12,7 @@ import pytest
 from app.db.models import Enrichment, Lead
 from app.schemas.enrichment import LeadFields, ProviderOutcome
 from app.workers.functions.enrichment import _enrichment_job
+from inngest import NonRetriableError
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -21,19 +23,42 @@ def _apollo_error(code: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError(f"HTTP {code}", request=request, response=response)
 
 
+def _hunter_error() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.hunter.io/v2/email-finder")
+    response = httpx.Response(503, request=request)
+    return httpx.HTTPStatusError("HTTP 503", request=request, response=response)
+
+
 class _Raiser:
     """A provider whose call raises (bad key, server down, ...) — no network."""
 
     name = "apollo"
 
-    def __init__(self, exc: Exception) -> None:
+    def __init__(self, exc: Exception, name: str = "apollo") -> None:
         self._exc = exc
+        self.name = name
 
     def enrich(self, lead: LeadFields) -> ProviderOutcome | None:
         raise self._exc
 
     def credits_spent_last_call(self) -> int:
         return 0
+
+
+class _CountedMiss:
+    """A provider that misses (after a billed call) and counts its calls."""
+
+    name = "apollo"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def enrich(self, lead: LeadFields) -> None:
+        self.calls += 1
+        return None
+
+    def credits_spent_last_call(self) -> int:
+        return 1  # the match call was made and billed even though it missed
 
 
 def _event_data(isolated_tenants) -> dict[str, str]:
@@ -62,14 +87,14 @@ def _lead_and_rows(owner_engine, lead_id) -> tuple[str | None, list[tuple]]:
 def test_final_attempt_stamps_terminal_with_reason(
     database: None, owner_engine, isolated_tenants
 ) -> None:
-    """A retryable error on the last attempt stamps terminal, with the provider
-    attributed and the reason recorded."""
-    status = _enrichment_job(
-        _event_data(isolated_tenants),
-        attempt=2,  # final of the default 3
-        providers=[_Raiser(_apollo_error(500))],
-    )
-    assert status == "enrichment_failed"
+    """A retryable error on the last declared attempt stamps terminal, with the
+    provider attributed and the reason recorded, then stops Inngest."""
+    with pytest.raises(NonRetriableError):
+        _enrichment_job(
+            _event_data(isolated_tenants),
+            attempt=2,  # final of the declared 3
+            providers=[_Raiser(_apollo_error(500))],
+        )
     lead_status, rows = _lead_and_rows(owner_engine, isolated_tenants.lead_a_id)
     assert lead_status == "enrichment_failed"
     assert rows[0][0] == "apollo"  # attributed from the failed request's URL
@@ -81,14 +106,14 @@ def test_final_attempt_stamps_terminal_with_reason(
 def test_4xx_stamps_terminal_immediately(
     database: None, owner_engine, isolated_tenants
 ) -> None:
-    """A bad key must not be retried: attempt 0 stamps terminal and the function
-    ends successfully — no re-raise."""
-    status = _enrichment_job(
-        _event_data(isolated_tenants),
-        attempt=0,
-        providers=[_Raiser(_apollo_error(401))],
-    )
-    assert status == "enrichment_failed"
+    """A bad key must not be retried: attempt 0 stamps terminal and raises
+    NonRetriableError so Inngest stops — no attempt arithmetic involved."""
+    with pytest.raises(NonRetriableError):
+        _enrichment_job(
+            _event_data(isolated_tenants),
+            attempt=0,
+            providers=[_Raiser(_apollo_error(401))],
+        )
     lead_status, rows = _lead_and_rows(owner_engine, isolated_tenants.lead_a_id)
     assert lead_status == "enrichment_failed"
     assert rows[0][3]["retryable"] is False
@@ -109,3 +134,39 @@ def test_retryable_5xx_re_raises_on_a_non_final_attempt(
     lead_status, rows = _lead_and_rows(owner_engine, isolated_tenants.lead_a_id)
     assert rows == []  # nothing terminal yet
     assert lead_status == "enriching"  # the hold status the sweeper recovers
+
+
+def test_retry_never_re_bills_a_completed_provider(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """B1: the waterfall re-runs on retry, but a provider with a completed
+    attempt row is skipped — its call count stays 1 and it owns exactly one row
+    (the natural key backs this in the database)."""
+    first_apollo = _CountedMiss()
+    with pytest.raises(httpx.HTTPStatusError):  # hunter's 503, non-final attempt
+        _enrichment_job(
+            _event_data(isolated_tenants),
+            attempt=0,
+            providers=[first_apollo, _Raiser(_hunter_error(), name="hunter")],
+        )
+    # The retry: Inngest re-invokes the function, so the providers are rebuilt.
+    second_apollo = _CountedMiss()
+    with pytest.raises(httpx.HTTPStatusError):
+        _enrichment_job(
+            _event_data(isolated_tenants),
+            attempt=1,
+            providers=[second_apollo, _Raiser(_hunter_error(), name="hunter")],
+        )
+    assert first_apollo.calls == 1  # the original run's only call
+    assert second_apollo.calls == 0  # the retry skipped the attempted provider
+    factory = sessionmaker(bind=owner_engine, expire_on_commit=False)
+    with factory() as session:
+        apollo_rows = session.scalars(
+            select(Enrichment).where(
+                Enrichment.lead_id == isolated_tenants.lead_a_id,
+                Enrichment.provider == "apollo",
+            )
+        ).all()
+    assert len(apollo_rows) == 1  # one attempt row, not one per run
+    assert apollo_rows[0].status == "no_usable_data"
+    assert apollo_rows[0].data["credits_spent"] == 1
