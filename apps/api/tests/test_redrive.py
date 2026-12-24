@@ -77,3 +77,4 @@ def test_sweep_is_bounded_to_max_leads(owner_engine, isolated_tenants) -> None:
         )
         session.commit()
     assert len(re_driven) == 1  # the bound bit: 2 stale leads, 1 re-driven
+    assert len(sent) == 1  # the send callback fired exactly once
