@@ -103,19 +103,29 @@ jobs:
 
       - name: Diagnose postgres (always)
         # PGPASSWORD is the throwaway job credential declared above (it guards a
-        # database that exists only inside this job) - never a real secret. A
-        # diagnostic that fails for its own reasons trains us to ignore
-        # annotations. Reports the app role's existence and the server's
-        # readiness: runs #14-#22 failed on the ROLE's lifecycle and the flaky
-        # localhost port mapping, not on code.
+        # database that exists only inside this job) - never a real secret.
+        # Severity is COMPUTED, never fixed: a healthy state annotates as
+        # ::notice:: (visible in the summary without log access), only an actual
+        # finding annotates as ::error:: — run #32 rendered 2 red annotations on
+        # a green Success because this step emitted ::error:: unconditionally,
+        # and a diagnostic that cries error on healthy runs trains us to ignore
+        # annotations (the lesson of runs #14-#22, learned twice). The step is
+        # verdict-neutral: always exits 0, never colours the conclusion.
         if: always()
         env:
           PGPASSWORD: postgres
         run: |
-          ROLE=$(psql -h postgres -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
-          echo "::error::leadroute_app role: $ROLE"
           READY=$(pg_isready -h postgres -p 5432 -U postgres 2>&1 | tail -n1)
-          echo "::error::pg_isready: $READY"
+          case "$READY" in
+            *accepting*connections*) echo "::notice title=postgres::pg_isready: $READY" ;;
+            *) echo "::error title=postgres::pg_isready: $READY" ;;
+          esac
+          ROLE=$(psql -h postgres -U postgres -tAc "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='leadroute_app') THEN 'present' ELSE 'MISSING' END" 2>&1 | tail -n1)
+          case "$ROLE" in
+            present) echo "::notice title=postgres::leadroute_app role: present" ;;
+            *) echo "::error title=postgres::leadroute_app role: $ROLE" ;;
+          esac
+          exit 0
 
       - name: Surface failing tests
         # The runner's log needs admin rights to download; this repeats the run's
