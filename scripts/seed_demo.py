@@ -102,6 +102,13 @@ def seed_demo_tenant(session: Session) -> str:
             # Throwaway development secret (documented in .env.example); production
             # tenants set their own and never rely on a fallback (decision PM-1).
             webhook_hmac_secret="demo-webhook-secret",
+            # The persona the scoring prompt injects (P7-4); NULL would fall back
+            # to the product default in app/security/prompt_guards.py.
+            persona=(
+                "A mid-market B2B SaaS operations team (50-500 employees). They "
+                "score on explicit product fit, a named company and role, and a "
+                "work email; student addresses and consumer-only signups score low."
+            ),
         )
     set_current_tenant(session, tenant.id)
     session.add(tenant)

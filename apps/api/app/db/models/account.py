@@ -36,6 +36,10 @@ class Tenant(TimestampMixin, Base):
     # Per-tenant webhook HMAC key (migration 0003). NULL means unsigned webhooks are
     # accepted in the local environment only; never logged, never returned (PM-1).
     webhook_hmac_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The tenant's buying persona, injected into the scoring system prompt
+    # (decision P7-4, migration 0006). NULL falls back to the product's default
+    # persona; capped in length by the scoring prompt builder, not the column.
+    persona: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Role(TimestampMixin, Base):

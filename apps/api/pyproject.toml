@@ -26,6 +26,13 @@ dependencies = [
     # HTTP client for the enrichment providers (P6-1: moved from the dev group —
     # provider calls happen at runtime).
     "httpx~=0.29.0",
+    # Deliberate second HTTP client (P7-8 amended, 2026-12-25): the OpenAI SDK
+    # moved to httpx2 (its migration doc: "no longer installs httpx") and our LLM
+    # tests inject httpx2.Client(transport=httpx2.MockTransport(...)). Keeping
+    # httpx for the enrichment providers and httpx2 for the LLM is pinned on
+    # purpose — do not unify casually; the SDK's legacy httpx-injection hatch is
+    # "runtime-only" and "may be discontinued".
+    "httpx2~=2.18.1",
     "openai~=3.74.1",
     "langgraph~=1.3.5",
     "deepeval~=4.3.7",

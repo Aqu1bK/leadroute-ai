@@ -27,6 +27,7 @@ from app.errors import (
 from app.logging_config import configure_logging
 from app.workers.functions.enrichment import enrich_lead
 from app.workers.functions.redrive import redrive_stale_received
+from app.workers.functions.scoring import score_lead
 from app.workers.inngest import inngest_client
 
 API_PREFIX: Final = "/api/v1"
@@ -57,7 +58,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router, prefix=API_PREFIX)
     # The Inngest dev server (and, later, the hosted service) calls this mount to
     # discover and run the registered functions.
-    inngest.fast_api.serve(app, inngest_client, [enrich_lead, redrive_stale_received])
+    inngest.fast_api.serve(
+        app, inngest_client, [enrich_lead, score_lead, redrive_stale_received]
+    )
     _register_exception_handlers(app)
     app.middleware("http")(add_request_context)
     return app

@@ -29,6 +29,8 @@ logger = structlog.get_logger(__name__)
 inngest_client = Inngest(app_id="leadroute-ai", is_production=False)
 
 EVENT_LEAD_RECEIVED = "lead/received"
+# Emitted after a successful enrichment (P7-6); the scoring function consumes it.
+EVENT_LEAD_ENRICHED = "lead/enriched"
 
 
 def queue_lead_received(lead_id: UUID, tenant_id: UUID, dedup_key: str | None) -> None:
@@ -41,6 +43,21 @@ def queue_lead_received(lead_id: UUID, tenant_id: UUID, dedup_key: str | None) -
     ).start()
 
 
+def queue_lead_enriched(lead_id: UUID, tenant_id: UUID) -> None:
+    """Start the ``lead/enriched`` send on a daemon thread; never blocks.
+
+    Same fire-and-forget gap as intake (ADR-009): a lost send means a lead that
+    is enriched but never scored — the sweeper/outbox decision is recorded as a
+    Phase 8/12 item, not silently ignored.
+    """
+    threading.Thread(
+        target=_send_lead_enriched,
+        args=(lead_id, tenant_id),
+        name="inngest-lead-enriched-send",
+        daemon=True,
+    ).start()
+
+
 def _send_lead_received(lead_id: UUID, tenant_id: UUID, dedup_key: str | None) -> None:
     """Run the async send on this thread's own event loop; failures are logged."""
     try:
@@ -48,6 +65,17 @@ def _send_lead_received(lead_id: UUID, tenant_id: UUID, dedup_key: str | None) -
     except Exception as error:  # noqa: BLE001 — the request is already answered
         logger.warning(
             "lead/received send failed; the event must be re-driven",
+            lead_id=str(lead_id),
+            error=type(error).__name__,
+        )
+
+
+def _send_lead_enriched(lead_id: UUID, tenant_id: UUID) -> None:
+    try:
+        asyncio.run(_send_enriched(lead_id, tenant_id))
+    except Exception as error:  # noqa: BLE001 — the run is already committed
+        logger.warning(
+            "lead/enriched send failed; the lead is enriched but never scored",
             lead_id=str(lead_id),
             error=type(error).__name__,
         )
@@ -65,3 +93,13 @@ async def _send(lead_id: UUID, tenant_id: UUID, dedup_key: str | None) -> None:
         )
     )
     logger.info("lead/received sent", lead_id=str(lead_id))
+
+
+async def _send_enriched(lead_id: UUID, tenant_id: UUID) -> None:
+    await inngest_client.send(
+        Event(
+            name=EVENT_LEAD_ENRICHED,
+            data={"lead_id": str(lead_id), "tenant_id": str(tenant_id)},
+        )
+    )
+    logger.info("lead/enriched sent", lead_id=str(lead_id))

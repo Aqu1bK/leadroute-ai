@@ -20,6 +20,7 @@ from app.providers.base import EnrichmentProvider
 from app.repositories.enrichments import EnrichmentsRepository
 from app.schemas.enrichment import ProviderOutcome
 from app.security.tenant_isolation import set_current_tenant
+from app.workers.inngest import queue_lead_enriched
 
 logger = structlog.get_logger(__name__)
 
@@ -141,4 +142,9 @@ def run_enrichment(
         skipped=sorted(attempted),
         status=str(lead.status),
     )
+    if lead.status == LeadStatus.ENRICHED:
+        # P7-6: an enriched lead triggers scoring — same fire-and-forget send
+        # as intake (ADR-009's recorded gap; lost events are the Phase 8/12
+        # sweeper/outbox item, not silently ignored).
+        queue_lead_enriched(lead.id, tenant_id)
     return str(lead.status)

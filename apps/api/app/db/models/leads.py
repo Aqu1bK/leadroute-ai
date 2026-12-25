@@ -24,14 +24,17 @@ class LeadStatus(StrEnum):
 
     ``RECEIVED`` is the intake status the product contract mandates (FR-1: the lead is
     "stored with status `received`" and nothing enriches inline). Phase 6 added the
-    enrichment states: ``ENRICHING`` (a run holds the lead), ``ENRICHED`` and
-    ``ENRICHMENT_FAILED`` (terminal).
+    enrichment states; Phase 7 the scoring states — same hold/terminal shape, and the
+    E-2 stamp/classify/sweep pattern applies to scoring runs.
     """
 
     RECEIVED = "received"
     ENRICHING = "enriching"
     ENRICHED = "enriched"
     ENRICHMENT_FAILED = "enrichment_failed"
+    SCORING = "scoring"
+    SCORED = "scored"
+    SCORING_FAILED = "scoring_failed"
 
 
 class Lead(TimestampMixin, Base):
@@ -108,7 +111,13 @@ class Enrichment(TimestampMixin, Base):
 
 
 class ScoringResult(TimestampMixin, Base):
-    """One LLM intent-scoring outcome (Phase 7); the plan stores versions of these."""
+    """One LLM intent-scoring outcome (Phase 7); the plan stores versions of these.
+
+    Successful rows carry ``score``/``reasoning``; a dead run's terminal stamp
+    (the E-2 pattern) inserts a row with ``error`` set and ``score``/``reasoning``
+    NULL (migration 0006 relaxed them) — flags remain the allowlisted vocabulary
+    only, so no free-form text reaches routing (P7-3 amended).
+    """
 
     __tablename__ = "scoring_results"
 
@@ -121,8 +130,9 @@ class ScoringResult(TimestampMixin, Base):
     lead_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    score: Mapped[int] = mapped_column(Integer, nullable=False)
-    reasoning: Mapped[str] = mapped_column(Text, nullable=False)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
     flags: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     model: Mapped[str] = mapped_column(String(128), nullable=False)
     prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)

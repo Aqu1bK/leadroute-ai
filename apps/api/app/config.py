@@ -91,6 +91,23 @@ class Settings(BaseSettings):
     redrive_max_leads: int = 25
     redrive_min_age_minutes: int = 10
 
+    # ---- LLM scoring (Phase 7, P7-1/P7-2 as amended 2026-12-25) ----
+    # Any OpenAI-compatible server: local Ollama by default (its API key value is
+    # ignored), cloud endpoints by swapping base_url + key in the environment.
+    # `llm_model` names the pulled local model — override per machine (the
+    # default is a common 8B-class fit; the user confirms their local pull).
+    llm_base_url: str = "http://localhost:11434/v1"
+    llm_api_key: str = "ollama"
+    llm_model: str = "llama3.1:8b"
+    # Temperature 0 everywhere: scoring must be reproducible for Phase 10's
+    # regression harness (recorded 2026-12-25).
+    llm_temperature: float = 0.0
+    # Ollama cloud does not support structured outputs (official docs, verified
+    # 2026-12-25): local True (response_format json_schema constrains output);
+    # cloud deployments set False — prompt-only best-effort, with the Pydantic
+    # schema + retry-once as the primary defense.
+    llm_json_schema_response_format: bool = True
+
     # ---- Intake (Phase 5) ----
     # Development fallback for tenants without their own webhook secret: unsigned
     # and fallback-signed webhooks are accepted in the local environment only
