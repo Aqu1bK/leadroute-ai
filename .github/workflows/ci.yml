@@ -90,6 +90,10 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: Type-check
+        # Deliberately cache-less: a fresh container means a cold mypy, which is
+        # the authoritative check — a stale .mypy_cache on a dev machine can
+        # report Success that a cold run contradicts (run #31 vs local, 2026-12-25;
+        # mypy's incremental mode keys on mtime/size, and OneDrive rewrites mtimes).
         working-directory: apps/api
         run: uv run --locked mypy app
 

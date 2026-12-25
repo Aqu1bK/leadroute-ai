@@ -54,7 +54,7 @@ def build_enrichment_graph(
     immediately and a retry can never re-run it. Without it (the pure flow
     tests) the nodes only thread state.
     """
-    graph = StateGraph(WaterfallState)
+    graph: StateGraph[WaterfallState] = StateGraph(WaterfallState)
 
     def node_for(
         provider: EnrichmentProvider,
@@ -73,14 +73,19 @@ def build_enrichment_graph(
         return node
 
     for provider in providers:
-        # type-ignore: langgraph 1.3.5's add_node overloads reject the factory
-        # closure's type even though it is exactly the shape the overload wants
-        # (the redundant-cast note proves the type matches); the waterfall tests
-        # prove the runtime behavior.
+        # type-ignore: langgraph's StateNode alias stacks ten generic protocols
+        # (langgraph/graph/_node.py — its own TODO calls the typing provisional),
+        # and mypy's inference over that union degenerates to `_Node[Never]`,
+        # rejecting exactly the plain callable the official quickstart passes and
+        # the runtime accepts (proven by the waterfall tests). The ignore sits on
+        # the argument line because that is where mypy reports the error on a
+        # multi-line call. Re-verified against COLD caches on 2026-12-25 after a
+        # stale local .mypy_cache reported Success that CI's fresh container
+        # contradicted — retune it against cold runs only.
         graph.add_node(
             provider.name,
-            node_for(provider),
-        )  # type: ignore[call-overload]
+            node_for(provider),  # type: ignore[arg-type]
+        )
 
     for index, provider in enumerate(providers):
         if index + 1 < len(providers):
