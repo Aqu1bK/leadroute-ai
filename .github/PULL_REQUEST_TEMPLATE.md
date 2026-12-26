@@ -18,7 +18,7 @@
 ## Checklist
 
 - [ ] The change stays within one concern.
-- [ ] I ran every check that exists for the area I touched (see `make help`).
+- [ ] I ran `make check` (every API gate, in CI's order) before pushing. Types were checked with `make typecheck`, not a bare `mypy` — it always uses a fresh cache.
 - [ ] New or changed behaviour has a test, or the PR says why not.
 - [ ] No secrets, keys or real customer data are included.
 - [ ] Documentation and `.env.example` are updated where the change affects them.

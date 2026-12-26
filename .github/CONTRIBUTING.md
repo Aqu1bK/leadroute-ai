@@ -38,8 +38,11 @@ make help      # lists the targets
 
 The [pull request template](PULL_REQUEST_TEMPLATE.md) lists the checks. Two matter most:
 
-- Run every check that exists for the area you touched (`make help`). CI runs the API checks on
-  every pull request.
+- Run every check that exists for the area you touched, before you push: `make check` runs
+  every API gate in CI's order. Without make, run the commands it lists — and note that
+  `make typecheck` is the one to use for types, not a bare `mypy`: it always checks against
+  a fresh cache, because a warm local cache can report success that CI's cold run
+  contradicts (`scripts/typecheck_cold.py`). CI runs the API checks on every pull request.
 - Never commit secrets. `.env` files are ignored; `.env.example` documents the variables. CI fails
   if any other `.env` file is tracked.
 

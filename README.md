@@ -91,6 +91,7 @@ yet**; each is pinned in the build phase that first installs it.
 ```bash
 pnpm install     # installs Turborepo
 make help        # list targets; without make, run the `pnpm` scripts directly
+make check       # every CI gate for the API, in CI's order — run before pushing
 ```
 
 There is nothing to run yet. The API arrives in Phase 2 and the dashboard in Phase 11.
