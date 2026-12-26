@@ -89,10 +89,29 @@ yet**; each is pinned in the build phase that first installs it.
 | uv | 0.14.x | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) |
 
 ```bash
-pnpm install     # installs Turborepo
-make help        # list targets; without make, run the `pnpm` scripts directly
-make check       # every CI gate for the API, in CI's order — run before pushing
+pnpm install   # installs Turborepo
+uv sync        # installs Python 3.12 and the API's dependencies from the lockfile
 ```
+
+### Run the checks
+
+The API has four gates, and CI runs all of them on every push. Run them from the
+repository root before you push:
+
+```bash
+cd apps/api
+uv run --locked ruff check . && uv run --locked ruff check ../../scripts   # lint
+uv run --locked ruff format --check .                                     # formatting
+cd ../.. && uv run --locked --directory apps/api python ../../scripts/typecheck_cold.py  # types
+cd apps/api && uv run --locked pytest                                     # tests
+```
+
+Always type-check through `scripts/typecheck_cold.py`, not a bare `mypy`: it checks
+against a fresh cache every time, because a warm local cache can report success that
+CI contradicts. CI calls the same script.
+
+With [GNU make](https://www.gnu.org/software/make/) installed, `make check` runs the
+same four gates in the same order.
 
 ### What exists today
 
