@@ -206,6 +206,26 @@ def test_wait_before_retry_handles_an_error_with_no_response() -> None:
     assert wait_before_retry(TimeoutError("boom")) == DEFAULT_RETRY_AFTER
 
 
+def test_wait_before_retry_follows_the_cause_of_a_wrapper() -> None:
+    """The chain wraps "everyone was asked and failed" around the last
+    provider's error. Reading only the outermost exception would drop the
+    provider's Retry-After and silently wait 30 s instead of what it asked."""
+    try:
+        raise RuntimeError("everyone failed") from _llm_error(
+            429, {"Retry-After": "120"}
+        )
+    except RuntimeError as wrapped:
+        assert wait_before_retry(wrapped) == timedelta(seconds=120)
+
+
+def test_wait_before_retry_prefers_the_wrappers_own_response() -> None:
+    """The outermost response wins: a wrapper carrying its own headers is not
+    overridden by what an older cause once asked for."""
+    outer = _llm_error(503, {"Retry-After": "7"})
+    outer.__cause__ = _llm_error(429, {"Retry-After": "120"})
+    assert wait_before_retry(outer) == timedelta(seconds=7)
+
+
 def test_retry_after_case_insensitive_and_zero() -> None:
     assert retry_after({"retry-after": "5"}) == timedelta(seconds=5)
     assert retry_after({"Retry-After": "0"}) == timedelta(0)

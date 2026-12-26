@@ -90,7 +90,19 @@ def wait_before_retry(exc: BaseException) -> timedelta:
     live on ``exc.response.headers`` — both workers once passed the Response
     object and silently lost the header. Transport errors carry no response and
     simply get the default.
+
+    A wrapper follows its cause: an exception raised ``from`` a provider's error
+    waits as long as that provider asked. The chain's "everyone was asked and
+    failed" error carries the last provider's error this way — reading only the
+    outermost exception would drop the header and silently fall back to 30 s.
     """
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None)
-    return retry_after(headers if isinstance(headers, Mapping) else {})
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        headers = getattr(response, "headers", None)
+        if isinstance(headers, Mapping):
+            return retry_after(headers)
+        current = current.__cause__
+    return DEFAULT_RETRY_AFTER

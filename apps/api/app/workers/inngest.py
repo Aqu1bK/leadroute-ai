@@ -15,6 +15,7 @@ the lead id and never turns the request into a 500.
 
 import asyncio
 import threading
+from datetime import UTC, datetime
 from uuid import UUID
 
 import structlog
@@ -103,3 +104,35 @@ async def _send_enriched(lead_id: UUID, tenant_id: UUID) -> None:
         )
     )
     logger.info("lead/enriched sent", lead_id=str(lead_id))
+
+
+def send_lead_enriched_at(lead_id: UUID, tenant_id: UUID, when: datetime) -> None:
+    """Re-emit ``lead/enriched`` scheduled for ``when`` — and WAIT for the send.
+
+    A future ``ts`` (Unix milliseconds) makes Inngest start the function at that
+    time: "A future timestamp can schedule when event-triggered functions start"
+    (Inngest event-payload docs — confirmed via the docs' search index on
+    2026-12-26; direct fetch failed, see RESEARCH_LOG for the provenance). The
+    run it starts is a NEW one, and attempts are per-run — so, by that inference,
+    a full attempt budget — which is what a spent daily budget needs, since
+    RetryAfterError only delays the next attempt and adds none.
+
+    Unlike the intake sends this is awaited, not fire-and-forget: a lost
+    reschedule would strand a lead with no run and no future, so a failure must
+    surface to the caller (the run fails, Inngest retries it, and the reschedule
+    is attempted again). No ``id`` is set, so it is never deduplicated against
+    the event that triggered the current run.
+    """
+    asyncio.run(_send_enriched_at(lead_id, tenant_id, when))
+
+
+async def _send_enriched_at(lead_id: UUID, tenant_id: UUID, when: datetime) -> None:
+    when = when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+    await inngest_client.send(
+        Event(
+            name=EVENT_LEAD_ENRICHED,
+            data={"lead_id": str(lead_id), "tenant_id": str(tenant_id)},
+            ts=int(when.timestamp() * 1000),
+        )
+    )
+    logger.info("lead/enriched scheduled", lead_id=str(lead_id), at=when.isoformat())

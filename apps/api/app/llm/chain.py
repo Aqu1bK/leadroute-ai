@@ -12,17 +12,22 @@ budget in minutes and every later lead is stamped terminal.
 
 Two mechanisms, because the limits have two shapes:
 
-- **Daily counter** — the per-day ceiling. Once a provider's day is spent it is
-  skipped until the UTC day rolls over, so the fallback carries the rest.
-- **Circuit breaker** — the per-minute ceiling. ``strikes`` consecutive 429s open
-  the circuit for ``open_for``; the provider is skipped until then and the count
-  resets on any success. A 429 that the daily counter can still see as "plenty
-  left" is exactly the case this catches.
+- **Daily counter** — the per-day ceiling. Persisted in Postgres, one row per
+  (provider, UTC day), so every worker shares one count and a restart inherits
+  it (:mod:`app.llm.budget`). Once a provider's day is spent it is skipped until
+  the UTC day rolls over, and the fallback carries the rest.
+- **Circuit breaker** — the per-minute ceiling, in memory. ``strikes``
+  consecutive 429s open the circuit for ``open_for``; the provider is skipped
+  until then and the count resets on any success. A 429 that the daily counter
+  still sees as "plenty left" is exactly the case this catches. It is not
+  persisted on purpose: it rests a provider because THIS process hit a
+  per-minute limit, and one worker's bad luck should not switch the provider
+  off for all of them.
 
-State is in memory, per process. That is deliberate and bounded: it protects a
-single worker against a burst, which is the failure a demo or a first live run
-actually has. It is NOT a cross-instance guarantee — see the module's note on
-what a multi-worker deployment needs instead.
+How a failure leaves this module IS the classification the worker acts on, so
+each outcome is its own exception: :class:`NoProviderConfigured` (terminal),
+:class:`ProvidersExhausted` (wait for a known moment) and
+:class:`ProvidersFailed` (an ordinary retryable failure).
 """
 
 import threading
@@ -41,27 +46,77 @@ from openai.types.chat import (
 
 from app.config import Settings
 from app.http_retry import is_retryable_status
+from app.llm.budget import BudgetCounter, PostgresCounter
 from app.schemas.scoring import STRICT_WIRE_SCHEMA
 
 
+class NoProviderConfigured(Exception):
+    """No provider has a key. Terminal, and a configuration error: waiting cannot
+    install a key, so retrying later would only fail the same way tomorrow."""
+
+
 class ProvidersExhausted(Exception):
-    """No provider could be used: every one is unconfigured, over budget, or
-    tripped. Raised, not returned as None, so a caller cannot mistake "nobody
-    answered" for an empty reply."""
+    """Nobody could be ASKED: every configured provider was skipped because its
+    daily budget is spent or its circuit is open.
+
+    ``retry_at`` is when the earliest of those lifts — a spent daily budget at
+    the next UTC midnight, an open circuit when it closes. The caller waits for
+    exactly that moment and then starts a fresh run.
+
+    This is a RETRY-LATER condition, never a terminal one: a lead that meets the
+    day's cap is not broken, it is early. Treating it as terminal on a worker's
+    last attempt recreated the 429 bug one level up — a daily cap permanently
+    failed leads (found 2026-12-26, before the first live call).
+
+    Not to be raised when providers were asked and merely failed: that is
+    :class:`ProvidersFailed`, which must NOT wait for tomorrow.
+    """
+
+    def __init__(self, message: str, *, retry_at: datetime) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
+class ProvidersFailed(Exception):
+    """Every configured provider was ASKED and none answered: each failed with a
+    retryable error (429, 5xx, 408, connection) or returned an empty reply.
+
+    An ordinary retryable failure — the caller's normal rule applies (wait per
+    Retry-After, retry, stamp terminal once the attempts are spent). It is NOT
+    :class:`ProvidersExhausted`: there, waiting until tomorrow is the point;
+    here nothing is known to change by tomorrow, so deferring the lead for a day
+    would idle a retry that costs thirty seconds.
+
+    ``retry_at`` is set only when some OTHER provider was skipped for a reason
+    that ends later (its budget returns at midnight). It is the caller's way out
+    on its final attempt: rather than stamp the lead terminal, wait for that
+    moment — a fallback that is down must not turn the primary's daily cap into
+    a permanent failure. ``__cause__`` is the last provider's error, so the
+    caller's Retry-After rule still sees the provider's own wait.
+    """
+
+    def __init__(self, message: str, *, retry_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
 
 
 @dataclass
-class _Budget:
-    """One provider's spend and circuit state for the current UTC day."""
+class _Circuit:
+    """One provider's circuit-breaker state — process-local, by design.
+
+    The daily request count is NOT here; it lives in Postgres
+    (:mod:`app.llm.budget`) so it survives restarts and is shared by every
+    worker. The breaker is different in kind — it rests a provider because THIS
+    process just hit a per-minute limit — so it stays in memory.
+    """
 
     day: date
-    used: int = 0
     strikes: int = 0
     open_until: datetime | None = None
 
     def rolls_over(self, today: date) -> None:
         if self.day != today:
-            self.day, self.used, self.strikes, self.open_until = today, 0, 0, None
+            self.day, self.strikes, self.open_until = today, 0, None
 
 
 @dataclass
@@ -75,38 +130,71 @@ class Provider:
     daily_limit: int
     json_schema: bool = True
     temperature: float = 0.0
-    _state: _Budget = field(default_factory=lambda: _Budget(date.min), repr=False)
+    _circuit: _Circuit = field(default_factory=lambda: _Circuit(date.min), repr=False)
 
     @property
     def configured(self) -> bool:
         return bool(self.api_key)
 
 
+def _next_utc_midnight(now: datetime) -> datetime:
+    """When a UTC-daily budget returns: the next midnight, to the second."""
+    tomorrow = now.astimezone(UTC).date() + timedelta(days=1)
+    return datetime(tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=UTC)
+
+
+def _earliest(so_far: datetime | None, candidate: datetime) -> datetime:
+    return candidate if so_far is None else min(so_far, candidate)
+
+
 class ProviderChain:
-    """Tries each configured provider in order, within its budget."""
+    """Tries each configured provider in order, within its budget.
+
+    ``counter`` is required and has no default. The count must live somewhere
+    the caller chose on purpose — ``PostgresCounter`` in production,
+    ``MemoryCounter`` in tests. A default of "in memory when none is given"
+    would make forgetting the persisted one look exactly like a quiet day.
+    """
 
     def __init__(
-        self, providers: list[Provider], *, strikes_to_trip: int, open_for: timedelta
+        self,
+        providers: list[Provider],
+        *,
+        strikes_to_trip: int,
+        open_for: timedelta,
+        counter: BudgetCounter,
     ) -> None:
         self._providers = providers
         self._strikes_to_trip = strikes_to_trip
         self._open_for = open_for
+        self._counter = counter
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
         return len(self._providers)
 
-    def _available(self, provider: Provider, now: datetime) -> str | None:
-        """Why ``provider`` must be skipped right now, or None if it may be used."""
+    def _skip_reason(self, provider: Provider, now: datetime) -> str | None:
+        """Why ``provider`` cannot be asked right now — configuration or circuit
+        only. The daily budget is decided in :meth:`_take_budget`, atomically."""
         if not provider.configured:
             return "no key configured"
-        state = provider._state
-        state.rolls_over(now.date())
-        if state.open_until and now < state.open_until:
-            return f"circuit open until {state.open_until:%H:%M:%S}"
-        if state.used >= provider.daily_limit:
-            return f"daily budget spent ({state.used}/{provider.daily_limit})"
+        circuit = provider._circuit
+        circuit.rolls_over(now.date())
+        if circuit.open_until is not None:
+            if now < circuit.open_until:
+                return f"circuit open until {circuit.open_until:%H:%M:%S}"
+            circuit.open_until = None  # the window has passed: closed again
         return None
+
+    def _take_budget(self, provider: Provider, now: datetime) -> bool:
+        """Claim one request from today's budget. The claim IS the check.
+
+        Atomic, and the only place the daily count changes. ``False`` means the
+        day is spent; nothing was written, so the count stays what it is —
+        requests claimed — and two workers cannot both take the last one.
+        """
+        claimed = self._counter.take(provider.name, now.date(), provider.daily_limit)
+        return claimed is not None
 
     def complete(
         self,
@@ -121,18 +209,36 @@ class ProviderChain:
         a socket). A retryable failure — 429, 5xx, 408 — or an empty reply moves
         on to the next provider; a terminal one (bad key, bad request) is raised
         at once, because the next provider would not fix our request.
+
+        A request is charged to the day's budget when it is SENT, not when it
+        succeeds: the guard bounds what we send. A failing provider's budget
+        bears that, and the circuit breaker caps it — the provider is skipped
+        after ``strikes_to_trip`` consecutive 429s.
         """
         now = now or datetime.now(UTC)
         skipped: list[str] = []
         last_error: Exception | None = None
+        asked = False
+        # When the earliest SKIPPED provider becomes askable again: its budget
+        # returns at UTC midnight, its circuit closes at ``open_until``. A
+        # provider that was asked and failed never sets this — nothing is known
+        # to change for it at any particular hour.
+        retry_at: datetime | None = None
         for provider in self._providers:
             with self._lock:
-                reason = self._available(provider, now)
-                if reason is None:
-                    provider._state.used += 1
+                reason = self._skip_reason(provider, now)
+                lifts_at = provider._circuit.open_until
             if reason is not None:
                 skipped.append(f"{provider.name}: {reason}")
+                if lifts_at is not None:
+                    retry_at = _earliest(retry_at, lifts_at)
                 continue
+            if not self._take_budget(provider, now):
+                limit = provider.daily_limit
+                skipped.append(f"{provider.name}: daily budget spent ({limit}/{limit})")
+                retry_at = _earliest(retry_at, _next_utc_midnight(now))
+                continue
+            asked = True
             try:
                 text = self._call(provider, messages, build_client)
             except openai.APIStatusError as exc:
@@ -151,19 +257,28 @@ class ProviderChain:
                 skipped.append(f"{provider.name}: empty reply")
                 continue
             with self._lock:
-                provider._state.strikes = 0
+                provider._circuit.strikes = 0
             return text, provider.name
-        raise ProvidersExhausted(
-            "; ".join(skipped) or "no providers configured"
-        ) from last_error
+        message = "; ".join(skipped) or "no providers configured"
+        if not any(provider.configured for provider in self._providers):
+            # Nobody is set up. Waiting cannot install a key: this IS terminal,
+            # and it is a configuration error rather than a lead that is early.
+            raise NoProviderConfigured(message)
+        if not asked:
+            # Everyone configured was skipped for a constraint that ends at a
+            # known moment: wait for it, do not spend an attempt before then.
+            raise ProvidersExhausted(
+                message, retry_at=retry_at or _next_utc_midnight(now)
+            )
+        raise ProvidersFailed(message, retry_at=retry_at) from last_error
 
     def _record_strike(self, provider: Provider, now: datetime) -> None:
         with self._lock:
-            state = provider._state
-            state.strikes += 1
-            if state.strikes >= self._strikes_to_trip:
-                state.open_until = now + self._open_for
-                state.strikes = 0
+            circuit = provider._circuit
+            circuit.strikes += 1
+            if circuit.strikes >= self._strikes_to_trip:
+                circuit.open_until = now + self._open_for
+                circuit.strikes = 0
 
     def _call(
         self,
@@ -199,26 +314,36 @@ class ProviderChain:
 
     def status(self, now: datetime | None = None) -> dict[str, dict[str, object]]:
         """A loggable, secret-free view: spend and circuit state per provider.
-        Never includes a key."""
+        Never includes a key. ``used_today`` never exceeds ``daily_limit``."""
         now = now or datetime.now(UTC)
         view: dict[str, dict[str, object]] = {}
         for provider in self._providers:
-            state = provider._state
-            state.rolls_over(now.date())
+            circuit = provider._circuit
+            circuit.rolls_over(now.date())
+            if circuit.open_until is not None and now >= circuit.open_until:
+                circuit.open_until = None
             view[provider.name] = {
                 "configured": provider.configured,
                 "model": provider.model,
-                "used_today": state.used,
+                "used_today": self._counter.spent(provider.name, now.date()),
                 "daily_limit": provider.daily_limit,
-                "circuit_open_until": state.open_until.isoformat()
-                if state.open_until
+                "circuit_open_until": circuit.open_until.isoformat()
+                if circuit.open_until
                 else None,
             }
         return view
 
 
-def build_chain(settings: Settings) -> ProviderChain:
-    """The production chain from Settings: Groq primary, OpenRouter fallback."""
+def build_chain(
+    settings: Settings, *, counter: BudgetCounter | None = None
+) -> ProviderChain:
+    """The production chain from Settings: Groq primary, OpenRouter fallback.
+
+    The daily count is persisted unless the caller supplies its own ``counter``
+    (tests supply an in-memory one). Persisted is the DEFAULT on purpose: a test
+    that forgets must fail loudly against a missing database, not pass quietly
+    on a count that resets with the process.
+    """
     groq = Provider(
         name="groq",
         base_url=settings.llm_groq_base_url,
@@ -241,6 +366,7 @@ def build_chain(settings: Settings) -> ProviderChain:
         [groq, openrouter],
         strikes_to_trip=settings.llm_rate_limit_strikes,
         open_for=timedelta(minutes=settings.llm_circuit_open_minutes),
+        counter=counter if counter is not None else PostgresCounter(settings),
     )
 
 
