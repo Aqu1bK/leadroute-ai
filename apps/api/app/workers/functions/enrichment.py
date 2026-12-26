@@ -18,11 +18,12 @@ from typing import Any
 from uuid import UUID
 
 import structlog
-from inngest import ContextSync, NonRetriableError, TriggerEvent
+from inngest import ContextSync, NonRetriableError, RetryAfterError, TriggerEvent
 
 from app.config import Settings, get_settings
 from app.db.dependencies import open_session
 from app.db.models import Lead, LeadStatus
+from app.http_retry import wait_before_retry
 from app.providers.apollo import ApolloProvider
 from app.providers.base import EnrichmentProvider, is_retryable_provider_error
 from app.providers.hunter import HunterProvider
@@ -144,7 +145,14 @@ def _enrichment_job(
                 attempt=attempt,
                 error=f"{type(exc).__name__}: {exc}",
             )
-            raise
+            # Honour Retry-After when the provider sent one (429); a bare re-raise
+            # would retry on Inngest's default schedule and spend an attempt
+            # against a limit still in force. RetryAfterError schedules the retry.
+            wait = wait_before_retry(exc)
+            raise RetryAfterError(
+                f"enrichment retryable ({type(exc).__name__}); waiting {wait}",
+                retry_after=wait,
+            ) from exc
         # Permanent — or the final declared attempt: stamp terminal, then stop
         # Inngest explicitly (NonRetriableError), so no attempt arithmetic is
         # left to the dev server's defaults.

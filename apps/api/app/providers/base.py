@@ -4,6 +4,7 @@ from typing import Protocol
 
 import httpx
 
+from app.http_retry import is_retryable_status
 from app.schemas.enrichment import LeadFields, ProviderOutcome
 
 # Decision P6-3 (amended): provider scores mean different things. Each provider
@@ -23,13 +24,15 @@ CONFIDENCE_RULES: dict[str, str] = {
 
 
 def is_retryable_provider_error(exc: BaseException) -> bool:
-    """Classify a failed run for the E-2 amendment (2026-12-24): 4xx — a bad key or
-    bad request — is non-retryable (the next attempt would fail identically); 5xx,
-    timeouts and other transport errors are retryable (Inngest may retry); anything
-    else (a programming error) is non-retryable.
+    """Classify a failed enrichment run (E-2 amendment, corrected 2026-12-26).
+
+    The HTTP rule lives in :mod:`app.http_retry` and is shared with the LLM
+    classifier: 5xx, 429 and 408 are retryable; 400/401/402/403/404 are terminal.
+    Transport errors (timeouts, connection resets) are retryable. Anything else —
+    a programming error — is terminal: it would fail identically on retry.
     """
     if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500
+        return is_retryable_status(exc.response.status_code)
     if isinstance(exc, httpx.TransportError):  # includes TimeoutException
         return True
     return False

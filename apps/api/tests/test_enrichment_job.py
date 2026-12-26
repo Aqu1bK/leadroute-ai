@@ -12,7 +12,7 @@ import pytest
 from app.db.models import Enrichment, Lead
 from app.schemas.enrichment import LeadFields, ProviderOutcome
 from app.workers.functions.enrichment import _enrichment_job
-from inngest import NonRetriableError
+from inngest import NonRetriableError, RetryAfterError
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -125,7 +125,7 @@ def test_retryable_5xx_re_raises_on_a_non_final_attempt(
     """A 5xx early in the run is re-raised for Inngest to retry — nothing
     terminal is written yet; the lead sits in ``enriching`` until either a
     later attempt succeeds or the sweeper re-drives it."""
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(RetryAfterError):
         _enrichment_job(
             _event_data(isolated_tenants),
             attempt=0,
@@ -143,7 +143,7 @@ def test_retry_never_re_bills_a_completed_provider(
     attempt row is skipped — its call count stays 1 and it owns exactly one row
     (the natural key backs this in the database)."""
     first_apollo = _CountedMiss()
-    with pytest.raises(httpx.HTTPStatusError):  # hunter's 503, non-final attempt
+    with pytest.raises(RetryAfterError):  # hunter's 503, non-final attempt
         _enrichment_job(
             _event_data(isolated_tenants),
             attempt=0,
@@ -151,7 +151,7 @@ def test_retry_never_re_bills_a_completed_provider(
         )
     # The retry: Inngest re-invokes the function, so the providers are rebuilt.
     second_apollo = _CountedMiss()
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(RetryAfterError):
         _enrichment_job(
             _event_data(isolated_tenants),
             attempt=1,
