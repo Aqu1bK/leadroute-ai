@@ -93,7 +93,7 @@ def test_scored_lead_persists_score_reasoning_model_and_prompt_version(
     assert row.reasoning == "named company, work email"
     assert row.flags == []
     assert row.model == "fake-model"
-    assert row.prompt_version == "p7.1"  # stored with every score (Phase 10 keys on it)
+    assert row.prompt_version == "p7.2"  # stored with every score (Phase 10 keys on it)
     assert row.error is None
 
 

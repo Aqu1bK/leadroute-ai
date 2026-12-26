@@ -5,8 +5,15 @@ OpenAI-compatible client (the real client's tests inject ``httpx2.MockTransport`
 per the SDK's httpx2 migration).
 """
 
+import pytest
 from app.agents.scoring_agent import run_scoring_walk
-from app.security.prompt_guards import scan_for_instruction_language
+from app.schemas.scoring import ScoredOutput
+from app.security.prompt_guards import (
+    REASONING_TARGET_CHARS,
+    build_scoring_prompt,
+    scan_for_instruction_language,
+)
+from pydantic import ValidationError
 
 _VALID = '{"score": 72, "reasoning": "fits the persona", "flags": []}'
 
@@ -91,3 +98,29 @@ def test_prompt_carries_persona_delimiters_and_the_allowlist() -> None:
     assert "<lead_data>" in user and "</lead_data>" in user  # P7-5: delimited data
     assert "prompt_injection" in system  # the flag vocabulary is named in the prompt
     assert '{"company_name": "Acme"}' in user  # the lead rides inside the delimiters
+
+
+# ---- reasoning length: ask for little, accept much -----------------------------------
+
+
+def test_the_prompt_asks_for_brief_reasoning_well_below_the_schema_cap() -> None:
+    """A schema cap is enforced AFTER generation: a verbose reply is rejected
+    and burns the retry-once. So the bound the model can act on is stated in
+    the prompt, far below what the schema accepts."""
+    prompt = build_scoring_prompt(None, "{}")
+    assert str(REASONING_TARGET_CHARS) in prompt
+    # The asked-for length is accepted…
+    ScoredOutput(score=50, reasoning="x" * REASONING_TARGET_CHARS, flags=[])
+    # …and the cap stays generous: five times the target still passes, so only
+    # the pathological reply is rejected — not an ordinary slightly-long one.
+    ScoredOutput(score=50, reasoning="x" * (REASONING_TARGET_CHARS * 5), flags=[])
+    with pytest.raises(ValidationError):
+        ScoredOutput(score=50, reasoning="x" * 2001, flags=[])
+
+
+def test_the_prompt_no_longer_advertises_the_cap_as_the_thing_to_write() -> None:
+    """The old schema line said "max 2000 chars" — which reads as room to fill,
+    the opposite of brevity."""
+    prompt = build_scoring_prompt(None, "{}")
+    assert "2000" not in prompt
+    assert "short sentences" in prompt

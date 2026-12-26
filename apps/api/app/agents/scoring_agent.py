@@ -23,7 +23,9 @@ from app.security.prompt_guards import (
 )
 
 # Bumped on any prompt change; stored with every score (Phase 10 regresses on it).
-PROMPT_VERSION = "p7.1"
+# p7.2: the reasoning field is asked to be brief (under 300 characters) instead
+# of "max 2000" — see REASONING_TARGET_CHARS in app.security.prompt_guards.
+PROMPT_VERSION = "p7.2"
 
 
 class ScoringState(TypedDict):
