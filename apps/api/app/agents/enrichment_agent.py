@@ -73,19 +73,18 @@ def build_enrichment_graph(
         return node
 
     for provider in providers:
-        # type-ignore: langgraph's StateNode alias stacks ten generic protocols
-        # (langgraph/graph/_node.py — its own TODO calls the typing provisional),
-        # and mypy's inference over that union degenerates to `_Node[Never]`,
-        # rejecting exactly the plain callable the official quickstart passes and
-        # the runtime accepts (proven by the waterfall tests). The ignore sits on
-        # the argument line because that is where mypy reports the error on a
-        # multi-line call. Re-verified against COLD caches on 2026-12-25 after a
-        # stale local .mypy_cache reported Success that CI's fresh container
-        # contradicted — retune it against cold runs only.
-        graph.add_node(
-            provider.name,
-            node_for(provider),  # type: ignore[arg-type]
-        )
+        # langgraph's StateNode alias stacks ten generic protocols
+        # (langgraph/graph/_node.py — its own TODO calls the typing provisional);
+        # a cold mypy reports the plain callable the official quickstart passes as
+        # `_Node[Never]` — OBSERVED, on this line, 2026-12-26 and before it. The
+        # callable is hoisted into a named local so the ignore sits on a short line
+        # a formatter cannot wrap: an earlier ignore sat on a closing paren, a
+        # reflow moved the error's attributed line away from it, and it silently
+        # stopped matching (run #31). Why cold run #30 had passed on byte-identical
+        # code is a HYPOTHESIS about mypy's analysis state, not a finding — this
+        # ignore depends only on the observation above.
+        node: Callable[[WaterfallState], dict[str, Any]] = node_for(provider)
+        graph.add_node(provider.name, node)  # type: ignore[arg-type]
 
     for index, provider in enumerate(providers):
         if index + 1 < len(providers):

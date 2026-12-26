@@ -91,9 +91,11 @@ jobs:
 
       - name: Type-check
         # Deliberately cache-less: a fresh container means a cold mypy, which is
-        # the authoritative check — a stale .mypy_cache on a dev machine can
-        # report Success that a cold run contradicts (run #31 vs local, 2026-12-25;
-        # mypy's incremental mode keys on mtime/size, and OneDrive rewrites mtimes).
+        # the authoritative check — on 2026-12-25 (run #31) a warm local
+        # .mypy_cache reported Success that this cold run contradicted on the same
+        # commit. How that cache went stale was never reproduced; the rule holds
+        # regardless. Locally, `make typecheck` runs the same cold check
+        # (scripts/typecheck_cold.py).
         working-directory: apps/api
         run: uv run --locked mypy app
 
