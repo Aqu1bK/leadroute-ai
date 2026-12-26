@@ -90,14 +90,16 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: Type-check
-        # Deliberately cache-less: a fresh container means a cold mypy, which is
-        # the authoritative check — on 2026-12-25 (run #31) a warm local
-        # .mypy_cache reported Success that this cold run contradicted on the same
+        # ONE implementation for CI and local: scripts/typecheck_cold.py, the same
+        # script `make typecheck` runs. Until 2026-12-26 this step called mypy
+        # directly and was cold only by accident of a fresh container — an
+        # environment property nobody guaranteed, while the local rule lived in a
+        # different command. The script makes "cold" explicit (a private fresh
+        # cache dir) and its contract has tests. Why cold: on 2026-12-25 (run #31)
+        # a warm local .mypy_cache reported Success that CI contradicted on the same
         # commit. How that cache went stale was never reproduced; the rule holds
-        # regardless. Locally, `make typecheck` runs the same cold check
-        # (scripts/typecheck_cold.py).
-        working-directory: apps/api
-        run: uv run --locked mypy app
+        # regardless.
+        run: uv run --locked --directory apps/api python ../../scripts/typecheck_cold.py
 
       - name: Test
         working-directory: apps/api
