@@ -7,6 +7,7 @@ from app.db.models.account import Role, RoleName, Tenant, User, UserRole
 from app.db.models.audit import AuditLog
 from app.db.models.base import Base, TimestampMixin
 from app.db.models.leads import Enrichment, Lead, LeadStatus, ScoringResult
+from app.db.models.llm_budget import LlmBudgetCounter
 from app.db.models.routing import RoutingLog, RoutingRule
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "Enrichment",
     "Lead",
     "LeadStatus",
+    "LlmBudgetCounter",
     "Role",
     "RoleName",
     "RoutingLog",
