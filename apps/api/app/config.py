@@ -92,21 +92,45 @@ class Settings(BaseSettings):
     redrive_min_age_minutes: int = 10
 
     # ---- LLM scoring (Phase 7, P7-1/P7-2 as amended 2026-12-25) ----
-    # Any OpenAI-compatible server: local Ollama by default (its API key value is
-    # ignored), cloud endpoints by swapping base_url + key in the environment.
-    # `llm_model` names the pulled local model — override per machine (the
-    # default is a common 8B-class fit; the user confirms their local pull).
-    llm_base_url: str = "http://localhost:11434/v1"
-    llm_api_key: str = "ollama"
-    llm_model: str = "llama3.1:8b"
+    # ---- LLM scoring (decision 2026-12-26: cloud free tier, no GPU dependency) ----
+    # Two OpenAI-compatible providers, tried in order: Groq primary, OpenRouter
+    # fallback. A provider is SKIPPED (not tried and failed) when its key is empty,
+    # so a demo with one key still works. Local Ollama stays an option — point
+    # llm_groq_base_url/model at it and set the key to any placeholder — but it is
+    # not the default.
+    #
+    # Defaults below were VERIFIED on the providers' official pages on 2026-12-26
+    # (see obsidian RESEARCH_LOG): the models are on each provider's supported
+    # list, and the limits are the published free-tier figures.
+    llm_groq_api_key: str = ""
+    # On Groq's strict-mode supported list (console.groq.com/docs/structured-outputs).
+    llm_groq_model: str = "openai/gpt-oss-20b"
+    llm_openrouter_api_key: str = ""
+    # Advertises response_format in /api/v1/models supported_parameters (checked
+    # live 2026-12-26). A pinned id, never a "~…-latest" alias.
+    llm_openrouter_model: str = "google/gemma-4-31b-it:free"
+    llm_groq_base_url: str = "https://api.groq.com/openai/v1"
+    llm_openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Temperature 0 everywhere: scoring must be reproducible for Phase 10's
     # regression harness (recorded 2026-12-25).
     llm_temperature: float = 0.0
-    # Ollama cloud does not support structured outputs (official docs, verified
-    # 2026-12-25): local True (response_format json_schema constrains output);
-    # cloud deployments set False — prompt-only best-effort, with the Pydantic
-    # schema + retry-once as the primary defense.
+    # Send response_format json_schema. True for Groq (strict mode) and OpenRouter
+    # (the chosen model advertises it); set False for a backend without structured
+    # outputs — then the prompt contract + Pydantic validation is the defense.
     llm_json_schema_response_format: bool = True
+
+    # ---- Free-tier budget guard (verified 2026-12-26) ----
+    # Groq free: 10 requests/min, 100 requests/day PER MODEL, enforced at the
+    # organization level — "whichever threshold is hit first" (console.groq.com/
+    # docs/rate-limits). OpenRouter :free: 20 requests/min and 50 requests/day at
+    # under 10 credits purchased, a SHARED account-level pool across all :free
+    # models (openrouter.ai/docs/api-reference/limits).
+    llm_groq_daily_limit: int = 100
+    llm_openrouter_daily_limit: int = 50
+    # Stop sending to a provider for this long after this many consecutive 429s,
+    # even if the day's budget is not spent — a limit hit per minute, not per day.
+    llm_rate_limit_strikes: int = 3
+    llm_circuit_open_minutes: int = 15
 
     # ---- Intake (Phase 5) ----
     # Development fallback for tenants without their own webhook secret: unsigned

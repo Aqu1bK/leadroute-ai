@@ -16,13 +16,15 @@ from typing import Any
 from uuid import UUID
 
 import structlog
-from inngest import ContextSync, NonRetriableError, TriggerEvent
+from inngest import ContextSync, NonRetriableError, RetryAfterError, TriggerEvent
 
 from app.agents.scoring_agent import PROMPT_VERSION
 from app.config import Settings, get_settings
 from app.db.dependencies import open_session
 from app.db.models import Lead, LeadStatus, ScoringResult
-from app.llm.client import LlmClient, OpenAiCompatClient, is_retryable_llm_error
+from app.http_retry import wait_before_retry
+from app.llm.chain import ChainLlmClient, ProvidersExhausted, build_chain
+from app.llm.client import LlmClient, is_retryable_llm_error
 from app.security.tenant_isolation import set_current_tenant
 from app.services.scoring import run_scoring
 from app.workers.inngest import EVENT_LEAD_ENRICHED, inngest_client
@@ -58,7 +60,9 @@ def stamp_scoring_failure(
                 score=None,
                 reasoning=None,
                 flags=[],
-                model=settings.llm_model,
+                # A terminal stamp is a run where NO model answered — recording a
+                # model name here would claim one did. The reason is in `error`.
+                model="none",
                 prompt_version=PROMPT_VERSION,
                 error=f"{type(exc).__name__}: {exc}",
             )
@@ -85,13 +89,14 @@ def _scoring_job(
     tenant_id = uuid.UUID(str(event_data["tenant_id"]))
     lead_id = uuid.UUID(str(event_data["lead_id"]))
     settings = get_settings()
-    if llm is None:
-        llm = OpenAiCompatClient(settings)
+    client: LlmClient = (
+        llm if llm is not None else ChainLlmClient(build_chain(settings))
+    )
     try:
         with open_session(settings) as session:
-            return run_scoring(session, llm, tenant_id, lead_id)
+            return run_scoring(session, client, tenant_id, lead_id)
     except Exception as exc:
-        retryable = is_retryable_llm_error(exc)
+        retryable = is_retryable_llm_error(exc) or isinstance(exc, ProvidersExhausted)
         if retryable and attempt + 1 < retries:
             logger.warning(
                 "scoring failed retryably; re-raising for Inngest",
@@ -99,7 +104,17 @@ def _scoring_job(
                 attempt=attempt,
                 error=f"{type(exc).__name__}: {exc}",
             )
-            raise
+            # Honour Retry-After (MDN: it "indicates how long a client should wait
+            # before making the request again"). A bare re-raise would retry on
+            # Inngest's default schedule and burn an attempt against a limit that
+            # is still in force. RetryAfterError hands the wait to Inngest, which
+            # schedules the retry instead of sleeping a worker. An exhausted
+            # chain carries no single header, so it gets the default wait.
+            wait = wait_before_retry(exc)
+            raise RetryAfterError(
+                f"scoring retryable ({type(exc).__name__}); waiting {wait}",
+                retry_after=wait,
+            ) from exc
         stamp_scoring_failure(settings, tenant_id, lead_id, exc, retryable=retryable)
         raise NonRetriableError(
             f"scoring failed ({type(exc).__name__}); lead stamped terminal"

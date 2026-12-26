@@ -5,12 +5,14 @@ LLM is a scripted fake (the real client's HTTP tests live with the agent tests
 and use ``httpx2.MockTransport`` — never a live model, never CI spend).
 """
 
+from datetime import datetime, timedelta
+
 import httpx2
 import openai
 import pytest
 from app.db.models import Lead, LeadStatus, ScoringResult
 from app.workers.functions.scoring import _scoring_job
-from inngest import NonRetriableError
+from inngest import NonRetriableError, RetryAfterError
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -34,10 +36,21 @@ class FakeLlm:
         return self._replies.pop(0)
 
 
-def _llm_status_error(code: int) -> openai.APIStatusError:
+def _llm_status_error(code: int, headers: dict[str, str] | None = None):
+    """An SDK error as the real client would raise it (RateLimitError for 429)."""
     request = httpx2.Request("POST", "http://llm.test/v1/chat/completions")
-    response = httpx2.Response(code, request=request)
+    response = httpx2.Response(code, headers=headers, request=request)
     return openai.APIStatusError(f"HTTP {code}", response=response, body=None)
+
+
+def _scheduled_wait(error: RetryAfterError) -> timedelta:
+    """How far in the future the retry was scheduled.
+
+    Measured on the SDK's own clock: RetryAfterError computes ``retry_after`` with
+    a NAIVE ``datetime.now()`` (inngest 0.5.21, ``_internal/errors.py``), so the
+    comparison must be naive too — mixing in an aware ``now(UTC)`` raises.
+    """
+    return error.retry_after - datetime.now()
 
 
 def _event_data(isolated_tenants) -> dict[str, str]:
@@ -135,7 +148,7 @@ def test_llm_5xx_on_a_non_final_attempt_re_raises(
 ) -> None:
     """A 5xx early in the run re-raises for Inngest to retry — nothing terminal
     is written yet; the lead sits in ``scoring``."""
-    with pytest.raises(openai.APIStatusError):
+    with pytest.raises(RetryAfterError):
         _scoring_job(
             _event_data(isolated_tenants),
             attempt=0,
@@ -144,6 +157,60 @@ def test_llm_5xx_on_a_non_final_attempt_re_raises(
     lead_status, results = _lead_and_results(owner_engine, isolated_tenants.lead_a_id)
     assert results == []  # nothing terminal yet
     assert lead_status == "scoring"  # the hold the sweeper/outbox decision owns
+
+
+def test_429_with_retry_after_is_retried_after_the_server_says(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """The free tier's most common error. A 429 is RETRYABLE (MDN), and
+    Retry-After says how long to wait — the retry is scheduled for then, and the
+    lead is not stamped terminal. Until 2026-12-26 this stamped it for good."""
+    with pytest.raises(RetryAfterError) as caught:
+        _scoring_job(
+            _event_data(isolated_tenants),
+            attempt=0,
+            llm=FakeLlm(exc=_llm_status_error(429, {"Retry-After": "120"})),
+        )
+    wait = _scheduled_wait(caught.value)
+    assert (
+        timedelta(seconds=110) < wait <= timedelta(seconds=121)
+    )  # the header, honoured
+    lead_status, results = _lead_and_results(owner_engine, isolated_tenants.lead_a_id)
+    assert results == []  # nothing terminal
+    assert lead_status == "scoring"
+
+
+def test_429_without_retry_after_is_still_retried(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """No header does not mean "give up" and does not mean "retry at once":
+    a conservative default wait is used."""
+    with pytest.raises(RetryAfterError) as caught:
+        _scoring_job(
+            _event_data(isolated_tenants),
+            attempt=0,
+            llm=FakeLlm(exc=_llm_status_error(429)),
+        )
+    wait = _scheduled_wait(caught.value)
+    assert timedelta(seconds=20) < wait <= timedelta(seconds=31)  # the 30 s default
+    _, results = _lead_and_results(owner_engine, isolated_tenants.lead_a_id)
+    assert results == []
+
+
+def test_429_on_the_final_attempt_stamps_terminal(
+    database: None, owner_engine, isolated_tenants
+) -> None:
+    """Retryable is not infinite: once the declared attempts are spent the lead
+    gets its terminal stamp rather than looping forever."""
+    with pytest.raises(NonRetriableError):
+        _scoring_job(
+            _event_data(isolated_tenants),
+            attempt=2,  # final of the declared 3
+            llm=FakeLlm(exc=_llm_status_error(429, {"Retry-After": "1"})),
+        )
+    lead_status, results = _lead_and_results(owner_engine, isolated_tenants.lead_a_id)
+    assert lead_status == "scoring_failed"
+    assert results[0].error is not None and "429" in results[0].error
 
 
 def test_llm_5xx_on_the_final_attempt_stamps_terminal(
