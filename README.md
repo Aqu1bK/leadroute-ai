@@ -94,7 +94,12 @@ make help        # list targets; without make, run the `pnpm` scripts directly
 make check       # every CI gate for the API, in CI's order — run before pushing
 ```
 
-There is nothing to run yet. The API arrives in Phase 2 and the dashboard in Phase 11.
+### What exists today
+
+A FastAPI API (`apps/api`): tenant-isolated PostgreSQL with row-level security, Better
+Auth JWT verification, signed webhook intake, a provider waterfall for enrichment, and
+LLM intent scoring — each covered by tests. It does not run end to end yet: it needs
+Postgres, an Inngest dev server and an LLM endpoint, and the dashboard is not built.
 
 ## Roadmap
 
